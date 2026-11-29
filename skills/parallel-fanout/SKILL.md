@@ -18,7 +18,7 @@ Before the first edit, record `BASE=$(git stash create)` (empty output, or when 
 Define shared contracts and each slice's inputs, outputs, and acceptance up front. Run contracts → one `tasks[]` batch per dependency-ready wave → integration; sequence only true dependencies.
 
 Write the waves into the plan's `## Parallel waves` section:
-- Wave 0: shared contracts plus every spec test, given verbatim in the plan; the coordinator writes them before spawning.
+- Wave 0: shared contracts plus every spec test, given verbatim in the plan; the coordinator writes them before spawning. Optional Wave-0 spec test fan-out: when a plan has 2+ disjoint wave-0 spec test files, the coordinator may instead list concise test specs in the plan and fan them out in one parallel batch (one task-model agent per test file).
 - Each later wave: one fenced `json` array of slice specs, one object per slice:
   `{"id": "IdleStopServer", "agent": "synth", "owns": ["path"], "reads": ["path"], "symbols": [{"path": "...", "name": "Class.method", "signature": "method(n: number): string", "contract": "one line"}], "invariants": ["..."], "tests": ["<test id in the project's format>"], "acceptance": "barrier label IdleStopServer green"}`
 - Use a succinct, descriptive CamelCase slice id (≤32 chars, e.g. IdleStopServer, CompactUi) instead of opaque S1/S2 placeholders; it becomes the task name shown in Swarm UI and transcripts.
@@ -32,6 +32,8 @@ Write the waves into the plan's `## Parallel waves` section:
 
 Balance waves by splitting oversized slices once their contracts are fixed: the slowest slice sets wall time. Split any slice owning 4+ files into slices of 3 or fewer, even in a single-slice plan. If its files cannot change apart (signature and callers, rename, generated set), keep it whole and add `"coupling": "<one-line reason>"` to its JSON.
 
+Merge waves whenever dependencies allow: avoid 1-slice waves unless strictly serialized by a hard data or type dependency.
+
 ## 2. Fan out
 
 Barrier: the project's AGENTS.md pipeline section names the command (`<barrier>` below) and any project rules for ports, environment, and wave-0 selection. Every barrier honors this contract:
@@ -39,12 +41,12 @@ Barrier: the project's AGENTS.md pipeline section names the command (`<barrier>`
 - It writes `.scratch/barrier/<label>.json` (at least `verdict`, `passed`, `passed_ids`, `failed`, `base`, `patch`, `untracked`, `trace`) and the `<label>.txt` trace. `--base` adds the `git diff $BASE` patch and the untracked list.
 - With test ids it judges only the listed ids; `--full` runs the project's full build and every test suite.
 
-1. Wave 0: write contracts and spec tests verbatim.
+1. Wave 0: write contracts and spec tests verbatim (or when a plan has 2+ disjoint wave-0 spec test files, fan them out in one parallel batch — one task-model agent per test file from concise test specs instead of pasting verbatim test code into the plan; task-model-authored wave-0 files route to `adversarial-reviewer` on the coordinator model in Wave-0 review).
    - If any slice has spec tests, run `<barrier> --label wave0-red --expect red -- <every planned test id>`, unless the project's AGENTS.md prescribes a different wave-0 selection.
    - `wave0-red` must return `pass`. A `fail` caused only by planned spec tests that already pass (`passed_ids`) follows the already-green policy: record those planned spec tests in `planDeviations` (the audit judges them), then continue. Any other `fail` (per the project's AGENTS.md: ids matching no test, a runner without a report, a collection error) is a broken wave 0: fix it before spawning.
    - If every slice has `tests: []`, skip `wave0-red` entirely, record `no spec tests; no wave0-red.json` in CHECKS, and proceed with the slices' exact acceptance commands.
 2. Each later wave: one `tasks[]` batch, one item per slice.
-   - The batch `context` carries wave-0 contracts, the BASE sha, and the project's barrier command or no-barrier acceptance rules. Keep # Goal to one short, wave-specific line (≤48 chars) rather than repeating a long paragraph across waves.
+   - Keep batch `context` slim: cite the `local://` plan and contract paths (plus `BASE` sha and the project's barrier command or no-barrier acceptance rules) instead of pasting full shared contracts into every wave's batch context. Keep # Goal to one short, wave-specific line (≤48 chars) rather than repeating a long paragraph across waves.
    - Each item's `task` is the slice JSON verbatim, `agent` comes from the spec, and `name` is the slice id.
    - Never use the generic `task` agent for an implementation slice: it lacks `synth`'s output schema and Turn 1 gate. When the user explicitly asks for coordinator-authored work in a file a `synth` slice owns during a run, section 3 "Owner edits" still applies: tell the user that change goes to the owning synth.
    - When `wave0-red` ran, spawn the wave-0 review (skill://adversarial-review, "Wave-0 review") in the same response as the wave 1 batch; for an isolated wave, finish that review first (section 3 "Isolated wave (trial)").
@@ -56,6 +58,8 @@ Barrier: the project's AGENTS.md pipeline section names the command (`<barrier>`
 ## 3. Collect and gate
 
 While slices run, do only coordinator-owned work already due. When none is left, end the turn; slice results and messages wake it. Never call `wait` to poll. Apply every `planDeviations` entry to dependent artifacts before gating. For a result arriving before the wave finishes, run its `sonic` gate if applicable, then end with one line naming what is still running, not a result summary.
+
+**Peer-to-peer coordination:** Sibling `synth` slices in the same wave may resolve minor interface or symbol questions directly with a peer via `write agent://<peer>` (Antigravity: `post_message` mentioning `@<peer>`), strictly within `owns` and approved contracts, without bouncing through the coordinator (still never editing another slice's `owns` or changing contracts).
 
 **Owner edits:** Keep `OWNERS` (slice id → current implementation agent id) from wave 1 spawn through the final audit gate. Route all changes within `synth` ownership to that owner, never inline, to preserve review routing by author family. The coordinator edits wave-0 artifacts, its own docs, and `sonic` text except when routing an advisory, gate failure, or audit finding to the `sonic` owner.
 

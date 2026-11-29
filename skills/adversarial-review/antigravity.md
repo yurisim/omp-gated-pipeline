@@ -34,7 +34,20 @@ If `swarm` is unavailable or fails/stalls, define a read-only reviewer subagent 
 Pass the shared fields in `Prompt` to `invoke_subagent` (`TypeName: "adversarial-reviewer"`). This fallback separates tiers only, not model families:
 - If implementation slices ran on `"flash"`, run the reviewer on `Model: "pro"` (or `"inherit"` if the coordinator is on a larger tier).
 - If the coordinator/author ran on `"pro"` (or `"inherit"`), run the reviewer on `Model: "flash"` (or `"pro"` for critical security/architecture reviews where depth matters more than tier separation).
-- When both coordinator-written files (wave-0 spec tests, inline edits, `sonic` text) and `synth`-written files exist, run one reviewer covering the combined scope.
+- When both coordinator-written files (coordinator-authored wave-0 files, inline edits, `sonic` text) and `synth`-written files exist, run one reviewer covering the combined scope.
+
+## Wave-0 spec test review routing
+
+Route Wave-0 review from [SKILL.md](./SKILL.md) by who authored each wave-0 file:
+- **Cross-family via `swarm` (primary):**
+  - **Task-model-authored wave-0 spec test files** (equivalent to OMP `adversarial-reviewer`): spawn a read-only `swarm` reviewer on a healthy model from a different family/line than the task-model wave-0 workers (or on the coordinator's model family/line when distinct from the task-model author's family/line).
+  - **Coordinator-written wave-0 files** (spec tests, contracts, helpers; equivalent to OMP `adversarial-reviewer-alt`): spawn a read-only `swarm` reviewer on a healthy model from a different family/line than the coordinator.
+  - **Both groups non-empty:** spawn one `swarm` reviewer per author group in parallel (e.g. `reviewer-wave0-task` and `reviewer-wave0-coord`), each scoped to its own files under `artifacts:` and the same `<scratch>/<topic>-wave0.patch`. If all other model families report `0%` `quota_remaining`, still use `swarm` on a distinct healthy model line or tier and record cross-family quota exhaustion in `planDeviations`.
+- **Tier separation via `define_subagent` + `invoke_subagent` (fallback):**
+  - **Task-model-authored wave-0 spec test files** (workers ran on `"flash"`): invoke `adversarial-reviewer` with `Model: "pro"` (or `"inherit"` if the coordinator is on a larger tier).
+  - **Coordinator-written wave-0 files** (coordinator ran on `"pro"` / `"inherit"`): invoke `adversarial-reviewer` with `Model: "flash"` (or `"pro"` when security/architecture depth outweighs tier separation).
+  - **Both groups non-empty:** invoke one tier-separated reviewer per author group (or one combined reviewer when splitting offers no distinct tier separation).
+- **Fixes & final stage:** route accepted wave-0 fixes to the file's author (coordinator directly, or via `post_message` mentioning `@<worker-name>` / `send_message` for task-model wave-0 workers), notify affected wave-1 `synth` workers (`Wave-0 fix: <what changed>. Rerun Turn 1.`), and in the final stage pass only files/hunks created or edited after `<scratch>/<topic>-wave0.patch` was saved.
 
 ## Quota / 429 fallback
 

@@ -371,7 +371,10 @@ export default function ompSwarmExtension(
 		} else if ("path" in input && typeof input.path === "string" &&
 			"content" in input && typeof input.content === "string") {
 			const target = extractAgentTarget(input.path);
-			if (target) store.recordAgentMessage(ctx.agent?.id ?? COORDINATOR, target, input.content.slice(0, SNIPPET_LENGTH), "owner-edit");
+			if (target) {
+				const tag = ctx.agent?.kind === "sub" ? "info" : "owner-edit";
+				store.recordAgentMessage(ctx.agent?.id ?? COORDINATOR, target, input.content.slice(0, SNIPPET_LENGTH), tag);
+			}
 		}
 	});
 

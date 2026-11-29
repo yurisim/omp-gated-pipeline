@@ -22,10 +22,15 @@ Use `swarm` for 2+ implementation slices even when the user did not invoke `/swa
 1. If in an active `/swarm` session, load `swarm_pane`; otherwise skip `swarm_pane` (do not load it outside `/swarm`). Call `swarm{action: "title", title: ...}` before adding workers.
 2. Spawn one worker per slice in parallel via `swarm{action: "add", name: "<slice-id-lowercase>", workspace: ...}` with the corresponding brief below; end the turn without polling. Do not bail out preemptively just because `post_message` or `swarm_wait` is not declared before calling `swarm{action: "add"}`.
 3. Keep `OWNERS` mapped to worker roster names for owner edits. Use `swarm{action: "kill"}` on finished workers only after the final integration and adversarial-review gates pass.
+4. **Peer-to-peer protocol**: Sibling `synth` workers in the same wave may resolve minor interface or symbol questions directly with a peer via `post_message` mentioning `@<peer>`, strictly within `owns` and approved contracts, without bouncing through `@coordinator` (still never editing another slice's `owns` or changing contracts).
+
+## Wave-0 spec test fan-out (optional)
+
+When a plan has 2+ disjoint wave-0 spec test files, the coordinator may replace verbatim test code in the plan with concise test specs and fan them out in one parallel batch (one task-model agent per test file — e.g. `swarm` workers on the worker/task model, or `invoke_subagent` with `Model: "flash"` when the coordinator runs on a larger tier). Task-model-authored wave-0 files route to `adversarial-reviewer` (coordinator model) in Wave-0 review.
 
 ## Worker briefs and subagent fallback
 
-For `synth`, use the body of `../../agents/synth.md` (omit YAML frontmatter), preserving Turn 1 `SPEC_CONFLICT`, `owns`, and test protection. Instruct workers to return a JSON object with keys `edits`, `lines`, `planDeviations`, `checks`, and `specConflict`. Pass slice JSON, `BASE`, the `AGENTS.md` pointer, and acceptance/barrier rules.
+For `synth`, use the body of `../../agents/synth.md` (omit YAML frontmatter), preserving Turn 1 `SPEC_CONFLICT`, `owns`, and test protection. Instruct workers to return a JSON object with keys `edits`, `lines`, `planDeviations`, `checks`, and `specConflict`. Keep briefs slim: pass the slice JSON, `BASE`, the `AGENTS.md` pointer, acceptance/barrier rules, and cite the Antigravity artifact/scratch plan or contract paths (`<artifact-dir>/<plan>.md`, `<scratch>/<file>`) instead of pasting full shared contracts into every wave's batch context.
 
 Embed the body in swarm briefs. For `invoke_subagent`, which does not auto-load plugin agents, call `define_subagent` before Wave 1:
 - `Name`: `"synth"`

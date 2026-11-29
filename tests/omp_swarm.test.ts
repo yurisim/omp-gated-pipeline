@@ -1331,6 +1331,49 @@ describe("ompSwarmExtension", () => {
 			jest.useRealTimers();
 		}
 	});
+
+	test("tags subagent-to-subagent write agent:// messages as info instead of owner-edit", async () => {
+		const { bind, state, urlFromNotes } = await bindSessions();
+		const main = bind("main", "main");
+		await main.command!.handler("reset", main.ctx);
+		try {
+			await main.emit("session_start", {});
+			await main.emit("tool_call", {
+				toolName: "task",
+				toolCallId: "p1",
+				input: { tasks: [{ name: "S1", agent: "synth" }, { name: "S2", agent: "synth" }, { name: "S3", agent: "synth" }] },
+			});
+			const url = urlFromNotes();
+			expect(url).toBeDefined();
+
+			const s1 = bind("sub", "S1");
+			const s2 = bind("sub", "S2");
+			await s1.emit("session_start", {});
+			await s2.emit("session_start", {});
+
+			await s1.emit("tool_call", {
+				toolName: "write",
+				toolCallId: "p2",
+				input: { path: "agent://S2", content: "What export name should shared.ts use?" },
+			});
+			const afterPeer = await state(url!);
+			const peerMsg = afterPeer.messages.find(m => m.from === "S1" && m.to === "S2");
+			expect(peerMsg?.tag).toBe("info");
+			expect(afterPeer.attention.some(a => a.kind === "decision" && a.memberId === "S2")).toBe(false);
+
+			await main.emit("tool_call", {
+				toolName: "write",
+				toolCallId: "p3",
+				input: { path: "agent://S2", content: "Apply ADV1" },
+			});
+			const afterCoord = await state(url!);
+			const coordMsg = afterCoord.messages.find(m => m.from === "main" && m.to === "S2" && m.text.includes("Apply ADV1"));
+			expect(coordMsg?.tag).toBe("owner-edit");
+			expect(afterCoord.attention.some(a => a.kind === "decision" && a.memberId === "S2")).toBe(true);
+		} finally {
+			await main.command?.handler("stop", main.ctx);
+		}
+	});
 });
 
 describe("renderSwarmHtml", () => {
@@ -1400,6 +1443,7 @@ describe("renderSwarmHtml", () => {
 			tasks: { S1: "Lower analysis temp", S2: "Stream import progress" },
 			threads: [{ id: wave1Id, title: "Progressive Import", goal: "Stream import progress and lock analysis temp.", tasks: ["S1", "S2"] }],
 		});
+		const peerMsg = store.recordAgentMessage("S1", "S2", "Use shared export name");
 		store.completeMember("S1", "Completed S1 with temp override");
 		store.recordAgentMessage("S2", COORD.id, "Streaming row 12");
 		store.recordAgentMessage("S3", COORD.id, "Waiting on wave 1");
@@ -1548,13 +1592,17 @@ describe("renderSwarmHtml", () => {
 		expect(detail.textContent).toContain("@S2");
 		expect(detail.textContent).toContain("Streaming row 12");
 
-		// 3. Mentions view scopes visible edges and heading to the selected lane's members.
+		// 3. Mentions view draws only peer SVG edges while listing all wave-1 mentions in #mention-items.
 		harness.render(frame, { view: "Mentions" });
 		expect(mentionsTitle.textContent).toBe("Mentions in Progressive Import");
 		const wave1Seqs = frame.messages
 			.filter(m => m.from === "S1" || m.to === "S1" || m.from === "S2" || m.to === "S2")
 			.map(m => m.seq);
-		expect(visibleEdgeSeqs()).toEqual(wave1Seqs);
+		expect(visibleEdgeSeqs()).toEqual([peerMsg.seq]);
+		const mentionItemSeqs = walk(document.getElementById("mention-items"))
+			.filter(el => el.tag === "button" && el.dataset.key)
+			.map(el => Number(el.dataset.key));
+		expect(mentionItemSeqs).toEqual(wave1Seqs);
 
 		// 4. Clicking a member link inside the lane detail drills into that member.
 		const s1Button = walk(detail).find(el => el.tag === "button" && el.textContent === "@S1");

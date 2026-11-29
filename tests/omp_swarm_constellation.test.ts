@@ -239,13 +239,15 @@ describe("Swarm constellation UI", () => {
 			}
 		}
 
-		// Network view draws every message
+		// Network view draws only peer-to-peer messages (no coordinator arrows)
+		const peerMessages = frame.messages.filter(m => m.from !== COORD.id && m.to !== COORD.id && m.from !== m.to);
+		expect(peerMessages.length).toBeGreaterThan(0);
 		const networkSeqs = all
 			.filter(el => el.dataset.key?.startsWith("message:"))
 			.map(el => Number(el.dataset.key.slice("message:".length)));
-		expect(networkSeqs).toEqual(frame.messages.map(m => m.seq));
+		expect(networkSeqs).toEqual(peerMessages.map(m => m.seq));
 
-		// Mentions view filters visible edges without moving any star
+		// Mentions view keeps coordinator messages in #mention-items without drawing coordinator SVG edges or moving stars
 		api.render(frame, { view: "Mentions", selection: { kind: "member", id: COORD.id } });
 		const afterStars = walk(graph)
 			.filter(el => el.dataset.key?.startsWith("member:"))
@@ -257,7 +259,11 @@ describe("Swarm constellation UI", () => {
 		const visibleSeqs = walk(graph)
 			.filter(el => el.dataset.key?.startsWith("message:"))
 			.map(el => Number(el.dataset.key.slice("message:".length)));
-		expect(visibleSeqs).toEqual(frame.messages.filter(m => m.from === COORD.id || m.to === COORD.id).map(m => m.seq));
+		expect(visibleSeqs).toEqual([]);
+		const mentionSeqs = walk(document.getElementById("mention-items"))
+			.filter(el => el.tag === "button" && el.dataset.key)
+			.map(el => Number(el.dataset.key));
+		expect(mentionSeqs).toEqual(frame.messages.filter(m => m.from === COORD.id || m.to === COORD.id).map(m => m.seq));
 	});
 
 	test("supports zoom in, zoom out, and fit camera reset via SVG viewBox", async () => {
@@ -325,27 +331,35 @@ describe("Swarm constellation UI", () => {
 		}
 	});
 
-	test("routes coordinator spawn arrows through the member's wave star while other arrows stay direct", async () => {
+	test("renders only peer-to-peer arrows on the constellation canvas and simplifies the legend", async () => {
 		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
 		const { SwarmStore } = await import(STATE);
+		const html = renderSwarmHtml();
+		const legend = html.match(/<div class="legend"[\s\S]*?<\/div>/)?.[0] ?? "";
+		expect(legend).toContain("Peer message");
+		expect(legend).not.toContain("Waiting for coordinator");
+		expect(legend).not.toContain("line-key spawn");
+		expect(legend).not.toContain("line-key wait");
+
 		const store = new SwarmStore();
 		store.registerMember(COORD);
 		store.recordTaskBatch("Wave 1", [{ name: "S1", agent: "synth" }, { name: "S2", agent: "synth" }]);
 		store.recordTaskBatch("Wave 2", [{ name: "S3", agent: "synth" }]);
-		store.recordAgentMessage(COORD.id, "S1", "Regular note");
-		store.recordAgentMessage("S1", "S2", "Sub spawn", "spawn");
+		store.recordAgentMessage(COORD.id, "S1", "Owner note", "owner-edit");
+		store.recordAgentMessage("S1", COORD.id, "Status info", "info");
+		store.recordAgentMessage("S1", "S2", "Peer ping", "info");
+		store.recordAgentMessage("S2", "S1", "Peer pong", "info");
+		store.completeMember("S1", "Done S1");
+		store.completeMember("S2", "Blocked S2", true);
 		const frame = store.getSnapshot();
+		frame.members.find(m => m.id === "S3")!.status = "waiting";
 
-		const { document, api } = makeHarness(renderSwarmHtml());
+		const { document, api } = makeHarness(html);
 		api.render(frame, { view: "Network", followLive: true, cursor: frame.messages.length, selection: undefined });
 		const all = walk(document.getElementById("graph-svg"));
 		const center = (group: FakeElement, cls: string) => {
 			const c = walk(group).find(el => el.tag === "circle" && el.classList.contains(cls))!;
 			return { x: Number(c.getAttribute("cx")), y: Number(c.getAttribute("cy")) };
-		};
-		const waveOf = (memberId: string) => {
-			const threadId = frame.members.find(m => m.id === memberId)!.threadId;
-			return center(all.find(el => el.dataset.key === "lane:thread:" + threadId)!, "lane-star");
 		};
 		const star = (id: string) => center(all.find(el => el.dataset.key === "member:" + id)!, "member-star");
 		const ends = (d: string) => {
@@ -353,49 +367,83 @@ describe("Swarm constellation UI", () => {
 			return { start: { x: n[0], y: n[1] }, end: { x: n[n.length - 2], y: n[n.length - 1] } };
 		};
 		const near = (p: { x: number; y: number }, q: { x: number; y: number }, max: number) => Math.hypot(p.x - q.x, p.y - q.y) <= max;
-		const lines = (seq: number) => walk(all.find(el => el.dataset.key === "message:" + seq)!)
-			.filter(el => el.tag === "path" && el.classList.contains("edge-line"));
-		const hitDs = all.filter(el => el.tag === "path" && el.classList.contains("edge-hit")).map(el => el.getAttribute("d"));
-		const origin = { x: 0, y: 0 };
 
-		const coordSpawns = frame.messages.filter(m => m.tag === "spawn" && m.from === COORD.id);
-		expect(coordSpawns.map(m => m.to).sort()).toEqual(["S1", "S2", "S3"]);
-		expect(waveOf("S3")).not.toEqual(waveOf("S1"));
-		for (const message of coordSpawns) {
-			const paths = lines(message.seq);
-			expect(paths.length).toBe(2);
-			const trunk = paths.find(el => el.classList.contains("edge-trunk"))!;
-			const branch = paths.find(el => !el.classList.contains("edge-trunk"))!;
-			expect(trunk).toBeDefined();
-			expect(branch).toBeDefined();
-			expect(trunk.getAttribute("marker-end")).toBeNull();
-			expect(branch.getAttribute("marker-end")).toBe("url(#arrow)");
-			const wave = waveOf(message.to);
-			const t = ends(trunk.getAttribute("d")!);
-			expect(near(t.start, origin, 40)).toBe(true);
-			expect(near(t.end, wave, 30)).toBe(true);
-			// Trunk runs beside the hub→wave skeleton line, offset 5px along its left normal.
-			const len = Math.hypot(wave.x - origin.x, wave.y - origin.y);
-			const normal = { x: -(wave.y - origin.y) / len, y: (wave.x - origin.x) / len };
-			for (const p of [t.start, t.end]) {
-				expect(Math.abs((p.x - origin.x) * normal.x + (p.y - origin.y) * normal.y - 5)).toBeLessThan(0.5);
-			}
-			const b = ends(branch.getAttribute("d")!);
-			expect(near(b.start, wave, 30)).toBe(true);
-			expect(near(b.end, star(message.to), 22)).toBe(true);
-			expect(hitDs).toContain(branch.getAttribute("d"));
-			expect(hitDs).not.toContain(trunk.getAttribute("d"));
+		// Coordinator spawn, owner-edit, info, done, blocked, and waiting members render zero SVG edge arrows
+		expect(all.some(el => el.classList.contains("edge-wait") || el.classList.contains("edge-spawn") || el.classList.contains("edge-trunk"))).toBe(false);
+		const coordMessages = frame.messages.filter(m => m.from === COORD.id || m.to === COORD.id);
+		expect(coordMessages.length).toBeGreaterThan(0);
+		for (const msg of coordMessages) {
+			expect(all.find(el => el.dataset.key === "message:" + msg.seq)).toBeUndefined();
 		}
 
-		const regular = frame.messages.find(m => m.text === "Regular note")!;
-		const subSpawn = frame.messages.find(m => m.text === "Sub spawn")!;
-		for (const [message, from, to] of [[regular, origin, star("S1")], [subSpawn, star("S1"), star("S2")]] as const) {
-			const paths = lines(message.seq);
+		// Peer-to-peer messages render direct curved .edge-peer arrows
+		const peerMessages = frame.messages.filter(m => m.from !== COORD.id && m.to !== COORD.id && m.from !== m.to);
+		expect(peerMessages.map(m => `${m.from}->${m.to}`)).toEqual(["S1->S2", "S2->S1"]);
+		for (const message of peerMessages) {
+			const group = all.find(el => el.dataset.key === "message:" + message.seq)!;
+			expect(group).toBeDefined();
+			expect(group.classList.contains("edge-peer")).toBe(true);
+			const paths = walk(group).filter(el => el.tag === "path" && el.classList.contains("edge-line"));
 			expect(paths.length).toBe(1);
-			expect(paths[0].classList.contains("edge-trunk")).toBe(false);
+			expect(paths[0].getAttribute("marker-end")).toBe("url(#arrow-peer)");
 			const e = ends(paths[0].getAttribute("d")!);
-			expect(near(e.start, from, 40)).toBe(true);
-			expect(near(e.end, to, 22)).toBe(true);
+			expect(near(e.start, star(message.from), 22)).toBe(true);
+			expect(near(e.end, star(message.to), 22)).toBe(true);
 		}
+	});
+
+	test("member cards show a short lede that expands to the full Markdown message instead of a clipped blob", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		const longLine = "Scope: apps/web/src (Angular signal stores/services/components). " + "Find UI flow state per member workspace store and step routing. ".repeat(4);
+		store.recordTaskBatch("Scout: lifecycle", [
+			{ name: "DomainStates", agent: "scout", task: "Map lifecycle state fields\n- Scope: `libs/domain/src`, `prisma/schema.prisma`\n- Find: every status field in Zod schemas" },
+			{ name: "WebStates", agent: "scout", task: longLine },
+			{ name: "ShortTask", agent: "scout", task: "Streaming row 12" },
+			{ name: "SliceSpec", agent: "synth", task: JSON.stringify({ id: "SliceSpec", agent: "synth", owns: ["extensions/omp-swarm/ui.ts", "[NEW] docs/x.md"], reads: [], symbols: [], invariants: [], tests: [], acceptance: "bun test tests/" }) },
+		]);
+		const frame = store.getSnapshot();
+		const { document, api } = makeHarness(renderSwarmHtml());
+		api.renderMembers(frame);
+		const members = document.getElementById("members");
+		const card = (name: string) => walk(members).find(el => el.tag === "article" && el.id === "member-" + name);
+		const lede = (el?: FakeElement) => el ? walk(el).find(n => n.classes.has("msg-lede")) : undefined;
+		const preview = (el?: FakeElement) => el ? walk(el).find(n => n.tag === "details" && n.classes.has("msg-details")) : undefined;
+
+		// Multi-line Markdown: lede is the summary line; the disclosure renders the bullets as a list, untruncated.
+		const domain = card("DomainStates");
+		expect(lede(domain)?.textContent).toBe("Map lifecycle state fields");
+		const domainDetails = preview(domain);
+		const list = domainDetails ? walk(domainDetails).find(n => n.tag === "ul") : undefined;
+		expect(list?.children.filter(c => c instanceof FakeElement).length).toBe(2);
+		expect(domainDetails?.textContent).toContain("libs/domain/src");
+		expect(domain?.textContent).not.toContain("…");
+
+		// A long single line is kept whole (CSS clamps it) and is expandable.
+		const web = card("WebStates");
+		expect(lede(web)?.textContent).toBe(longLine.trim());
+		expect(preview(web)).toBeDefined();
+		expect(web?.textContent).not.toContain("…");
+
+		// A short single line keeps the plain inline message with no disclosure.
+		const short = card("ShortTask");
+		expect(preview(short)).toBeUndefined();
+		expect(short ? walk(short).find(n => n.classes.has("message"))?.textContent : undefined).toBe("Streaming row 12");
+
+		// Slice JSON summarizes owned paths and shows pretty JSON in the disclosure.
+		const slice = card("SliceSpec");
+		expect(lede(slice)?.textContent).toBe("Owns: extensions/omp-swarm/ui.ts, [NEW] docs/x.md");
+		const sliceDetails = preview(slice);
+		expect(sliceDetails ? walk(sliceDetails).some(n => n.tag === "pre") : false).toBe(true);
+
+		// Open state survives a re-render.
+		if (domainDetails) {
+			(domainDetails as unknown as { open: boolean }).open = true;
+			domainDetails.trigger("toggle");
+		}
+		api.renderMembers(frame);
+		expect((preview(card("DomainStates")) as unknown as { open?: boolean } | undefined)?.open).toBe(true);
 	});
 });

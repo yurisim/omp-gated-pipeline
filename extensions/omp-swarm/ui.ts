@@ -308,6 +308,10 @@ progress::-moz-progress-bar {
 input[type="range"] { accent-color: var(--accent); }
 .mono, time, output { font-family: var(--font-mono); }
 .md-inline { min-inline-size: 0; white-space: pre-wrap; }
+.msg-lede { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3; overflow: hidden; }
+.msg-preview:has(> .msg-details[open]) > .msg-lede { display: none; }
+.msg-toggle { color: var(--muted); font-size: .68rem; }
+.msg-details > .md, .msg-details > .md-pre { margin-block-start: .25rem; }
 .md { white-space: normal; }
 .md > * { margin: 0; }
 .md > * + * { margin-block-start: .35rem; }
@@ -362,9 +366,7 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 #graph-views button:not([aria-pressed="true"], :hover) { border-color: transparent; background: transparent; color: var(--muted); }
 .legend { margin-block-start: .55rem; color: var(--muted); }
 .legend span { display: inline-flex; align-items: center; gap: .4rem; }
-.line-key { inline-size: 1.65rem; border-top: 2px solid; }
-.line-key.spawn { border-top-style: dashed; }
-.line-key.wait { border-top-style: dotted; color: var(--warn); }
+.line-key { inline-size: 1.65rem; }
 .line-key.peer { border: 0; block-size: 2px; color: color-mix(in oklab, var(--brand-cyan) 65%, var(--muted)); }
 .line-key.peer path { stroke: currentColor; stroke-width: 2; }
 .graph-workspace, .graph-side { display: grid; gap: .75rem; min-inline-size: 0; }
@@ -412,15 +414,9 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 .edge-line { stroke: var(--muted); stroke-width: 2; }
 .edge-hit { stroke: transparent; stroke-width: 24; vector-effect: non-scaling-stroke; pointer-events: stroke; cursor: pointer; }
 .message-edge > .edge-line { pointer-events: stroke; }
-.message-edge > .edge-trunk { pointer-events: none; }
-.edge-spawn .edge-line { stroke-dasharray: 8 5; }
 .edge-peer .edge-line { stroke: color-mix(in oklab, var(--brand-cyan) 65%, var(--muted)); }
-.edge-wait .edge-line { stroke: var(--warn); stroke-dasharray: 2 5; }
 .message-edge:is(:hover, .pointer-hover, :focus-visible, [aria-pressed="true"]) .edge-line { stroke: var(--accent); stroke-width: 4; }
 .message-edge:focus-visible .edge-line { stroke-width: 6; }
-.trunk-highlights { pointer-events: none; }
-.trunk-highlights .edge-line { stroke: var(--accent); stroke-width: 4; }
-.trunk-highlights .edge-line[data-focus-visible="true"] { stroke-width: 6; }
 .mention-list { max-block-size: 15rem; overflow: auto; padding: .25rem; }
 .mention-list button { text-align: start; }
 .lane-detail > * + * { margin-block-start: .45rem; }
@@ -428,8 +424,8 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 .lane-member-row:not(:last-child) { border-bottom: 1px solid var(--border); }
 .lane-member-row:hover { background: color-mix(in oklab, var(--surface-2) 55%, transparent); }
 .lane-member-link { font-weight: 650; }
-.lane-member-last { align-items: baseline; }
-.lane-member-last .message { flex: 1; }
+.member-last, .lane-member-last { align-items: baseline; flex-wrap: nowrap; }
+:is(.member-last, .lane-member-last) > .message { flex: 1; min-inline-size: 0; }
 .lane-close { font-size: 1rem; line-height: 1; }
 @media (min-width: 60rem) {
 	.graph-workspace { grid-template-columns: minmax(0, 1fr) 23rem; grid-template-rows: minmax(0, 1fr); }
@@ -478,14 +474,13 @@ main.shell:has(> #panel-Graph:not([hidden])) { max-inline-size: none; margin-inl
 	.constellation-ring, .tree-edge { stroke: CanvasText; }
 	.star-glyph, .lane-label, .member-label, .member-desc { fill: CanvasText; }
 	.lane-label { stroke: Canvas; }
-	.edge-line, .edge-wait .edge-line { stroke: CanvasText; }
+	.edge-line { stroke: CanvasText; }
 	.edge-peer .edge-line, .line-key.peer path { stroke: CanvasText; stroke-dasharray: 7 3 2 3; }
 	.marker-arrow { fill: CanvasText; }
 	.member-halo[data-working="true"] { stroke: CanvasText; }
 	.lane-node:is(:hover, :focus-visible, [aria-pressed="true"]) .lane-halo,
 	.member-node:is(:hover, :focus-visible, [aria-pressed="true"]) .member-halo,
-	.message-edge:is(:hover, .pointer-hover, :focus-visible, [aria-pressed="true"]) .edge-line,
-	.trunk-highlights .edge-line { stroke: Highlight; }
+	.message-edge:is(:hover, .pointer-hover, :focus-visible, [aria-pressed="true"]) .edge-line { stroke: Highlight; }
 }
 </style>
 </head>
@@ -596,10 +591,7 @@ main.shell:has(> #panel-Graph:not([hidden])) { max-inline-size: none; margin-inl
 					<svg id="graph-svg" role="group" aria-label="Swarm constellation: select a lane, member, or directed arrow for details"></svg>
 				</div>
 				<div class="legend" role="group" aria-label="Graph legend">
-					<span><i class="line-key" aria-hidden="true"></i>Message</span>
 					<span><svg class="line-key peer" aria-hidden="true" viewBox="0 0 28 2"><path d="M0 1 H28"></path></svg>Peer message</span>
-					<span><i class="line-key spawn" aria-hidden="true"></i>Spawn</span>
-					<span><i class="line-key wait" aria-hidden="true"></i>Waiting for coordinator</span>
 				</div>
 			</div>
 			<aside class="graph-side" aria-label="Graph details">
@@ -629,6 +621,7 @@ const tabs = Array.from(byId('tabs').querySelectorAll('button'));
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
 const timeFormat = new Intl.DateTimeFormat(undefined, { timeStyle: 'medium' });
 const openedPayloads = new Set();
+const openedPreviews = new Set();
 let snapshot;
 let retainedSeqs = new Set();
 let reelCards = [];
@@ -919,6 +912,47 @@ function messageJump(seq, text = '#' + seq, focusKey) {
 	if (focusKey) button.dataset.key = focusKey;
 	return button;
 }
+function messagePreview(text, key) {
+	let lede;
+	let body;
+	if (text.trimStart().startsWith('{')) {
+		try {
+			const parsed = JSON.parse(text);
+			if (parsed !== null && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				lede = Array.isArray(parsed.owns) && parsed.owns.length && parsed.owns.every(path => typeof path === 'string')
+					? 'Owns: ' + parsed.owns.join(', ') : 'Slice spec';
+				body = node('pre', 'md-pre mono', JSON.stringify(parsed, null, 2));
+			}
+		} catch { /* Incomplete JSON is rendered as text. */ }
+	}
+	if (!body) {
+		const lines = text.trim().split(/\r\n?|\n/).filter(line => line.trim());
+		const first = lines.find(line => !mdHeading.test(line));
+		lede = first !== undefined
+			? first.replace(/^ {0,3}(?:[-+*]|\d{1,9}\.)[ \t]+/, '').trim()
+			: (mdHeading.exec(lines[0] ?? '')?.[2] ?? '').trim();
+		if (lines.length <= 1 && lede.length <= 160) {
+			const message = node('div', 'message md-inline');
+			message.append(renderInline(lede));
+			return message;
+		}
+		body = renderMarkdown(text);
+	}
+	const preview = node('div', 'message msg-preview');
+	const summary = node('p', 'msg-lede md-inline');
+	summary.append(renderInline(lede));
+	const details = node('details', 'msg-details');
+	const toggle = node('summary', 'msg-toggle', 'Full text');
+	toggle.dataset.key = 'preview:' + key;
+	details.append(toggle, body);
+	details.open = openedPreviews.has(key);
+	details.addEventListener('toggle', () => {
+		if (details.open) openedPreviews.add(key);
+		else openedPreviews.delete(key);
+	});
+	preview.append(summary, details);
+	return preview;
+}
 function memberCard(member, view) {
 	const el = node('article', 'card');
 	const title = node('div', 'row between');
@@ -932,16 +966,12 @@ function memberCard(member, view) {
 	if (member.description) el.append(node('p', '', member.description));
 	if (view !== 'graph' && member.now) el.append(muted(member.now));
 	if (member.lastSeq) {
-		const lastMessage = node('div', 'message md-inline');
-		lastMessage.append(renderInline(clip(member.lastMessage, 180)));
-		if (view === 'members') {
-			const last = node('div', 'row');
-			last.append(messageJump(member.lastSeq), lastMessage);
-			el.append(last);
-		} else {
-			lastMessage.prepend(document.createTextNode('#' + member.lastSeq + ' · '));
-			el.append(lastMessage);
-		}
+		const last = node('div', 'row member-last');
+		last.append(
+			view === 'members' ? messageJump(member.lastSeq) : node('span', 'muted mono', '#' + member.lastSeq),
+			messagePreview(member.lastMessage, view + ':' + member.id + ':' + member.lastSeq)
+		);
+		el.append(last);
 	}
 	return el;
 }
@@ -1007,9 +1037,10 @@ function laneCard(lane, frame) {
 		row.append(top);
 		if (member.lastSeq) {
 			const last = node('div', 'row lane-member-last');
-			const lastMessage = node('div', 'message md-inline');
-			lastMessage.append(renderInline(clip(member.lastMessage, 180)));
-			last.append(messageJump(member.lastSeq, undefined, 'jump:member:' + member.id), lastMessage);
+			last.append(
+				messageJump(member.lastSeq, undefined, 'jump:member:' + member.id),
+				messagePreview(member.lastMessage, 'lane:' + member.id + ':' + member.lastSeq)
+			);
 			row.append(last);
 		}
 		members.append(row);
@@ -1324,6 +1355,9 @@ const MEMBER_LABEL_W = 150;
 function clip(text, length) {
 	return text.length <= length ? text : Array.from(text).slice(0, length - 1).join('') + '…';
 }
+function isPeerMessage(message, coordinator) {
+	return message.from !== coordinator && message.to !== coordinator && message.from !== message.to;
+}
 const GROUP_STATUS_ORDER = ['idle', 'done', 'working', 'waiting', 'blocked'];
 function layoutConstellation(frame) {
 	const people = new Map(frame.members.map(member => [member.id, member]));
@@ -1392,7 +1426,6 @@ function layoutConstellation(frame) {
 	}
 	const ring1 = branches.length ? Math.max(RING_1, branches.length > 1 ? sumFootprint / TAU : 0) : 0;
 	const treeEdges = [];
-	const branchOf = new Map();
 	let start = NORTH;
 	for (const branch of branches) {
 		const n = branch.members.length;
@@ -1413,7 +1446,6 @@ function layoutConstellation(frame) {
 			const angle = branch.angle - SUB_CONE / 2 + (k + .5) * SUB_CONE / n;
 			const x = branch.x + branch.reach * Math.cos(angle), y = branch.y + branch.reach * Math.sin(angle);
 			points.set(branch.members[k].id, { x, y, r: MEMBER_R, depth: 2, angle });
-			branchOf.set(branch.members[k].id, branch);
 			treeEdges.push('M ' + branch.x + ' ' + branch.y + ' L ' + x + ' ' + y);
 		}
 	}
@@ -1421,23 +1453,16 @@ function layoutConstellation(frame) {
 	// Count routes over the whole frame so a Mentions filter cannot change the paths.
 	const pairs = new Map();
 	const routes = new Map();
-	function addRoute(fromId, toId) {
-		const key = JSON.stringify([fromId, toId]);
-		let pair = pairs.get(key);
-		if (!pair) pairs.set(key, pair = { from: points.get(fromId), to: points.get(toId), count: 0 });
-		return { pair, pairIndex: pair.count++ };
-	}
 	for (const message of frame.messages) {
-		const wave = message.tag === 'spawn' && message.from === coordinator ? branchOf.get(message.to) : undefined;
-		routes.set(message.seq, wave ? { tree: wave } : addRoute(message.from, message.to));
-	}
-	const waitRoutes = new Map();
-	for (const member of people.values()) {
-		if (member.status === 'waiting' && member.id !== coordinator) waitRoutes.set(member.id, addRoute(member.id, coordinator));
+		if (!isPeerMessage(message, coordinator)) continue;
+		const key = JSON.stringify([message.from, message.to]);
+		let pair = pairs.get(key);
+		if (!pair) pairs.set(key, pair = { from: points.get(message.from), to: points.get(message.to), count: 0 });
+		routes.set(message.seq, { pair, pairIndex: pair.count++ });
 	}
 	const outer = Math.max(HUB_R, ring1, ...[...points.values()].map(p => Math.hypot(p.x, p.y) + p.r)) + LABEL_MARGIN;
 	return { lanes, branches, points, people, coordinator, ring1, treeEdges,
-		bounds: { x: -outer, y: -outer, width: outer * 2, height: outer * 2 }, routes, waitRoutes };
+		bounds: { x: -outer, y: -outer, width: outer * 2, height: outer * 2 }, routes };
 }
 function constellationEdgePath(from, to, pairIndex, pairCount) {
 	// The hub is painted over the arrows, so use its visible rim for the member at its center.
@@ -1463,23 +1488,6 @@ function constellationEdgePath(from, to, pairIndex, pairCount) {
 		return (point.x + vx * scale) + ' ' + (point.y + vy * scale);
 	};
 	return 'M ' + rim(from, 4) + ' Q ' + cx + ' ' + cy + ' ' + rim(to, 6);
-}
-function spawnTreePaths(hub, wave, to) {
-	const dx = wave.x - hub.x, dy = wave.y - hub.y;
-	const dist = Math.hypot(dx, dy);
-	const ux = dx / dist, uy = dy / dist;
-	const hubRim = Math.max(hub.r, HUB_R) + 4;
-	const waveRim = wave.r + 4;
-	// Offset the trunk so a spawn reads as a route beside the skeleton, not a restyled tree edge.
-	const trunk = 'M ' + (hub.x + ux * hubRim - uy * 5) + ' ' + (hub.y + uy * hubRim + ux * 5)
-		+ ' L ' + (wave.x - ux * waveRim - uy * 5) + ' ' + (wave.y - uy * waveRim + ux * 5);
-	const bx = to.x - wave.x, by = to.y - wave.y;
-	const reach = Math.hypot(bx, by);
-	const vx = bx / reach, vy = by / reach;
-	const memberRim = to.r + 6;
-	const branch = 'M ' + (wave.x + vx * waveRim) + ' ' + (wave.y + vy * waveRim)
-		+ ' L ' + (to.x - vx * memberRim) + ' ' + (to.y - vy * memberRim);
-	return { trunk, branch };
 }
 
 let cam = { x: 0, y: 0, zoom: 1, manual: false };
@@ -1602,7 +1610,7 @@ function mentionScope(layout) {
 	}
 }
 function drawConstellation(frame, layout, messages) {
-	const { lanes, points, people, coordinator, ring1, treeEdges, bounds, routes, waitRoutes } = layout;
+	const { lanes, points, people, coordinator, ring1, treeEdges, bounds, routes } = layout;
 	const root = byId('graph-svg');
 	const requestedKey = pendingGraphFocusKey;
 	pendingGraphFocusKey = undefined;
@@ -1610,12 +1618,11 @@ function drawConstellation(frame, layout, messages) {
 	lastBounds = bounds;
 	applyCamera(root, bounds);
 	const defs = svg('defs', {});
-	for (const [id, fill] of [['arrow', 'var(--muted)'], ['arrow-peer', 'color-mix(in oklab, var(--brand-cyan) 65%, var(--muted))']]) {
-		const marker = svg('marker', { id, viewBox: '0 0 10 10', refX: 10, refY: 5,
-			markerWidth: 10, markerHeight: 10, markerUnits: 'userSpaceOnUse', orient: 'auto' });
-		marker.append(svg('path', { class: 'marker-arrow', d: 'M0 0 L10 5 L0 10 Z', fill }));
-		defs.append(marker);
-	}
+	const marker = svg('marker', { id: 'arrow-peer', viewBox: '0 0 10 10', refX: 10, refY: 5,
+		markerWidth: 10, markerHeight: 10, markerUnits: 'userSpaceOnUse', orient: 'auto' });
+	marker.append(svg('path', { class: 'marker-arrow', d: 'M0 0 L10 5 L0 10 Z',
+		fill: 'color-mix(in oklab, var(--brand-cyan) 65%, var(--muted))' }));
+	defs.append(marker);
 	const rings = svg('g', { class: 'constellation-rings', 'aria-hidden': 'true' });
 	if (ring1 > 0) rings.append(svg('circle', { class: 'constellation-ring', cx: 0, cy: 0, r: ring1 }));
 	const tree = svg('g', { class: 'constellation-tree', 'aria-hidden': 'true' });
@@ -1624,8 +1631,6 @@ function drawConstellation(frame, layout, messages) {
 	// Put padded hit areas behind all visible strokes so a neighboring edge cannot mask a line.
 	const edgeTargets = svg('g', { 'aria-hidden': 'true' });
 	const arrows = svg('g', {});
-	// Paint active trunks above overlapping arrows without changing the edges' Tab order.
-	const trunkHighlights = svg('g', { class: 'trunk-highlights edge-spawn', 'aria-hidden': 'true' });
 	const nodes = svg('g', {});
 	let focusTarget;
 	for (const lane of lanes) {
@@ -1658,63 +1663,21 @@ function drawConstellation(frame, layout, messages) {
 		regions.append(region);
 	}
 	for (const message of messages) {
+		if (!isPeerMessage(message, coordinator)) continue;
 		const route = routes.get(message.seq);
-		let path, trunk;
-		if (route.tree) {
-			const treePaths = spawnTreePaths(points.get(coordinator), route.tree, points.get(message.to));
-			trunk = treePaths.trunk;
-			path = treePaths.branch;
-		} else {
-			const { pair: { from, to, count }, pairIndex } = route;
-			path = constellationEdgePath(from, to, pairIndex, count);
-		}
-		const peer = message.from !== coordinator && message.to !== coordinator && message.from !== message.to && message.tag !== 'spawn';
-		const edgeClass = message.tag === 'spawn' ? ' edge-spawn' : peer ? ' edge-peer' : '';
-		const edge = svg('g', { class: 'message-edge' + edgeClass });
+		if (!route) continue;
+		const { pair: { from, to, count }, pairIndex } = route;
+		const path = constellationEdgePath(from, to, pairIndex, count);
+		const edge = svg('g', { class: 'message-edge edge-peer' });
 		const name = messageLabel(message);
-		if (trunk) edge.append(svg('path', { class: 'edge-line edge-trunk', d: trunk }));
-		edge.append(svg('path', { class: 'edge-line', d: path, 'marker-end': peer ? 'url(#arrow-peer)' : 'url(#arrow)' }),
+		edge.append(svg('path', { class: 'edge-line', d: path, 'marker-end': 'url(#arrow-peer)' }),
 			svg('title', {}, name));
 		const key = 'message:' + message.seq;
 		const pressed = selection ? selection.kind === 'message' && selection.id === message.seq : message.seq === frame.messages.at(-1)?.seq;
 		graphChoice(edge, key, name, pressed, () => selectGraph('message', message.seq));
-		let updateTrunkHighlight;
-		if (trunk) {
-			const highlight = svg('path', { class: 'edge-line edge-trunk', d: trunk });
-			let hovered = false, focused = false, focusVisible = false;
-			updateTrunkHighlight = () => {
-				highlight.setAttribute('display', pressed || hovered || focused || edge.classList.contains('pointer-hover') ? 'inline' : 'none');
-				highlight.setAttribute('data-focus-visible', String(focusVisible));
-			};
-			edge.addEventListener('pointerenter', () => {
-				hovered = true;
-				updateTrunkHighlight();
-			});
-			edge.addEventListener('pointerleave', () => {
-				hovered = false;
-				updateTrunkHighlight();
-			});
-			edge.addEventListener('focus', () => {
-				focused = true;
-				focusVisible = edge.matches(':focus-visible');
-				updateTrunkHighlight();
-			});
-			edge.addEventListener('blur', () => {
-				focused = focusVisible = false;
-				updateTrunkHighlight();
-			});
-			updateTrunkHighlight();
-			trunkHighlights.append(highlight);
-		}
 		const target = svg('path', { class: 'edge-hit', d: path });
-		target.addEventListener('pointerenter', () => {
-			edge.classList.add('pointer-hover');
-			updateTrunkHighlight?.();
-		});
-		target.addEventListener('pointerleave', () => {
-			edge.classList.remove('pointer-hover');
-			updateTrunkHighlight?.();
-		});
+		target.addEventListener('pointerenter', () => edge.classList.add('pointer-hover'));
+		target.addEventListener('pointerleave', () => edge.classList.remove('pointer-hover'));
 		target.addEventListener('click', () => {
 			edge.focus({ preventScroll: true });
 			selectGraph('message', message.seq);
@@ -1722,15 +1685,6 @@ function drawConstellation(frame, layout, messages) {
 		edgeTargets.append(target);
 		if (oldKey === key) focusTarget = edge;
 		arrows.append(edge);
-	}
-	const scope = waitRoutes.size ? mentionScope(layout) : undefined;
-	for (const [memberId, { pair: { from, to, count }, pairIndex }] of waitRoutes) {
-		if (scope && !scope.has(memberId) && !scope.has(coordinator)) continue;
-		const member = people.get(memberId);
-		const wait = svg('g', { class: 'edge-wait' });
-		wait.append(svg('title', {}, mention(member.name) + ' is waiting for the coordinator'),
-			svg('path', { class: 'edge-line', d: constellationEdgePath(from, to, pairIndex, count), 'marker-end': 'url(#arrow)' }));
-		arrows.append(wait);
 	}
 	for (const member of people.values()) {
 		const point = points.get(member.id);
@@ -1756,7 +1710,7 @@ function drawConstellation(frame, layout, messages) {
 		if (oldKey === key) focusTarget = group;
 		nodes.append(group);
 	}
-	root.replaceChildren(defs, rings, tree, edgeTargets, arrows, trunkHighlights, regions, nodes);
+	root.replaceChildren(defs, rings, tree, edgeTargets, arrows, regions, nodes);
 	if (focusTarget) {
 		// Restoring existing focus on a live redraw must not undo a manual pan.
 		restoringGraphFocus = !requestedKey;
@@ -1784,9 +1738,9 @@ function renderGraph() {
 	detail.replaceChildren(card);
 	if (detailKey) {
 		let focusTarget;
-		for (const button of card.querySelectorAll('button[data-key]')) {
-			if (button.dataset.key === detailKey) {
-				focusTarget = button;
+		for (const control of card.querySelectorAll('[data-key]')) {
+			if (control.dataset.key === detailKey) {
+				focusTarget = control;
 				break;
 			}
 		}
@@ -1938,6 +1892,7 @@ function applySnapshot(next) {
 		followLive = true;
 		selection = undefined;
 		openedPayloads.clear();
+		openedPreviews.clear();
 		resetCamera();
 	}
 	snapshot = next;
