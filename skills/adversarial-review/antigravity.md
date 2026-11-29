@@ -16,8 +16,10 @@ For either runtime, pass `SCOPE`, `BASE`, `OUTPUT`, `CHECKS`, `BASELINE_CHECKS`,
 
 ## Cross-family review via `swarm`
 
+For every reviewer model choice in this file (including Wave-0 routing and Quota / 429 fallback), **never select `claude-opus-5-5-high`** for review; cap Claude Opus review models at `claude-opus-5-5-medium` (or lower / Sonnet).
+
 Use `swarm` for adversarial review even when the user did not invoke `/swarm` (this skill explicitly authorizes calling `swarm`), so the reviewer can run on a different model family/line than the author:
-1. Call `swarm{action: "models", all: true}` and choose a healthy non-zero-quota model from a different family/line than the implementation author. If all other model families report `0%` `quota_remaining`, still spawn the reviewer via `swarm` on a distinct healthy model line or tier (e.g. a different Gemini line or `pro` vs `flash`) and record cross-family quota exhaustion in `planDeviations`; fall back to `define_subagent` + `invoke_subagent` only if `swarm` is unavailable, fails, or stalls.
+1. Call `swarm{action: "models", all: true}` and choose a healthy non-zero-quota model from a different family/line than the implementation author (respecting the Opus cap above). If all other model families report `0%` `quota_remaining`, still spawn the reviewer via `swarm` on a distinct healthy model line or tier (e.g. a different Gemini line or `pro` vs `flash`) and record cross-family quota exhaustion in `planDeviations`; fall back to `define_subagent` + `invoke_subagent` only if `swarm` is unavailable, fails, or stalls.
 2. Spawn a read-only worker via `swarm{action: "add", name: "reviewer", model: <chosen>, workspace: "inherit"}`. In the brief, give the absolute path to `reviewer.md`; instruct the worker to follow it strictly (no edits, shell commands, or subagents) and report via `post_message` mentioning `@coordinator` before ending its turn. Do not bail out preemptively just because `post_message` or `swarm_wait` is not declared before calling `swarm{action: "add"}` (they may only appear once the swarm starts).
 3. Use `swarm{action: "kill"}` on startup failure, on stall, or after handling the verdict:
    - **Unmapped catalog keys**: The catalog can list unavailable backend keys (`unknown model key ...: model not found`). On startup failure, switch to another verified model line with a fresh name (e.g. `reviewer-2`) or use subagent fallback.
@@ -40,8 +42,8 @@ Pass the shared fields in `Prompt` to `invoke_subagent` (`TypeName: "adversarial
 
 Route Wave-0 review from [SKILL.md](./SKILL.md) by who authored each wave-0 file:
 - **Cross-family via `swarm` (primary):**
-  - **Task-model-authored wave-0 spec test files** (equivalent to OMP `adversarial-reviewer`): spawn a read-only `swarm` reviewer on a healthy model from a different family/line than the task-model wave-0 workers (or on the coordinator's model family/line when distinct from the task-model author's family/line).
-  - **Coordinator-written wave-0 files** (spec tests, contracts, helpers; equivalent to OMP `adversarial-reviewer-alt`): spawn a read-only `swarm` reviewer on a healthy model from a different family/line than the coordinator.
+  - **Task-model-authored wave-0 spec test files** (equivalent to OMP `adversarial-reviewer`): spawn a read-only `swarm` reviewer on a healthy model from a different family/line than the task-model wave-0 workers (or on the coordinator's model family/line when distinct from the task-model author's family/line), respecting the Opus cap above.
+  - **Coordinator-written wave-0 files** (spec tests, contracts, helpers; equivalent to OMP `adversarial-reviewer-alt`): spawn a read-only `swarm` reviewer on a healthy model from a different family/line than the coordinator, respecting the Opus cap above.
   - **Both groups non-empty:** spawn one `swarm` reviewer per author group in parallel (e.g. `reviewer-wave0-task` and `reviewer-wave0-coord`), each scoped to its own files under `artifacts:` and the same `<scratch>/<topic>-wave0.patch`. If all other model families report `0%` `quota_remaining`, still use `swarm` on a distinct healthy model line or tier and record cross-family quota exhaustion in `planDeviations`.
 - **Tier separation via `define_subagent` + `invoke_subagent` (fallback):**
   - **Task-model-authored wave-0 spec test files** (workers ran on `"flash"`): invoke `adversarial-reviewer` with `Model: "pro"` (or `"inherit"` if the coordinator is on a larger tier).
@@ -54,4 +56,4 @@ Route Wave-0 review from [SKILL.md](./SKILL.md) by who authored each wave-0 file
 When the reviewer hits `RESOURCE_EXHAUSTED` (429):
 1. Call `swarm{action: "models", all: true}` to inspect per-model `quotas` (`quota_remaining`, `quota_resets`).
 2. If every model reports `0%` `quota_remaining`, stop and call `ask_question` with the earliest `quota_resets` timestamp.
-3. Otherwise, switch or spawn a replacement (using a fresh suffixed name such as `reviewer-2` if the prior worker was killed) on a healthy non-zero-quota model from a different family/line, or—if all other model families report `0%` `quota_remaining`—on a distinct healthy model line or tier and record cross-family quota exhaustion in `planDeviations`.
+3. Otherwise, switch or spawn a replacement (using a fresh suffixed name such as `reviewer-2` if the prior worker was killed) on a healthy non-zero-quota model from a different family/line (respecting the Opus cap above), or—if all other model families report `0%` `quota_remaining`—on a distinct healthy model line or tier and record cross-family quota exhaustion in `planDeviations`.
