@@ -115,4 +115,9 @@ Each project's `AGENTS.md` carries a `Pipeline - <project> specifics` section: a
 
 ## Test
 
-    python -m unittest discover -s tests -v
+    bun test tests/                        # extension unit tests (Bun's Jest-compatible runner)
+    python -m unittest discover -s tests   # manifests, skills, preflight, tools
+    bun install && bunx playwright install chromium   # one-time e2e setup
+    bunx playwright test                   # browser tests in e2e/*.e2e.ts against a seeded Swarm server
+
+`@playwright/test` is a dev-only dependency. The extension never imports from `node_modules`, so it adds nothing at runtime.

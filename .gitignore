@@ -1,2 +1,5 @@
 __pycache__/
 .omp/plans/
+node_modules/
+test-results/
+playwright-report/
