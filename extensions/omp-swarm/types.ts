@@ -1,7 +1,7 @@
 // Shared data model for omp-swarm. Imported by state.ts, server.ts, ui.ts, index.ts and tests.
 // Local structural extension types keep `bun test` independent of the omp host binary.
 
-export type MemberStatus = "active" | "working" | "waiting" | "done" | "blocked" | "retired";
+export type MemberStatus = "active" | "working" | "done" | "blocked" | "retired";
 export type MessageTag = "spawn" | "done" | "blocked" | "owner-edit" | "gate" | "stall" | "info";
 export type AttentionKind = "decision" | "failure" | "review" | "stuck" | "error" | "fyi";
 export type AttentionSeverity = "high" | "med" | "low";
@@ -13,6 +13,8 @@ export interface SwarmMember {
 	kind: "main" | "sub";
 	model: string;
 	status: MemberStatus;
+	/** Last completion result; kept after retirement. Absent until the member completes. */
+	outcome?: "done" | "blocked";
 	threadId: string | null;
 	lastMessage: string;
 	lastSeq: number;

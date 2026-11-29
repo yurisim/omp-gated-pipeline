@@ -397,13 +397,13 @@ export class SwarmStore implements SwarmStoreLike {
 		let live = false;
 		const working: string[] = [];
 		const blocked: string[] = [];
-		const members = Array.from(this.members.values(), ({ member }) => {
+		const members = Array.from(this.members.values(), ({ member, outcome }) => {
 			const { id, status, lastSeq } = member;
-			live ||= status === "active" || status === "working" || status === "waiting";
+			live ||= status === "active" || status === "working";
 			if (status === "working") working.push(id);
 			if (status === "blocked") blocked.push(id);
 			const label = status[0].toUpperCase() + status.slice(1);
-			return { ...member, now: lastSeq ? `${label} · last #${lastSeq}` : label };
+			return { ...member, now: lastSeq ? `${label} · last #${lastSeq}` : label, ...(outcome && { outcome }) };
 		});
 
 		const messages: SwarmMessage[] = [];

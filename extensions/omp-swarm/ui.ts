@@ -216,15 +216,16 @@ h3 { font-size: .75rem; font-weight: 600; }
 }
 .badge:where(
 	[data-status="active"], [data-status="done"], [data-status="live"],
-	[data-status="running"], [data-status="working"], [data-status="waiting"], [data-status="decision"],
+	[data-status="running"], [data-status="working"], [data-status="decision"],
 	[data-status="blocked"], [data-status="stall"], [data-status="failure"], [data-status="stuck"], [data-status="error"]
 ) {
 	background: color-mix(in oklab, currentColor 14%, var(--surface));
 	border-color: color-mix(in oklab, currentColor 38%, transparent);
 }
+.badge[data-retired] { border-style: dashed; }
 [data-status="active"], [data-status="done"], [data-status="live"] { color: var(--ok); }
 [data-status="running"], [data-status="working"] { color: var(--info); }
-[data-status="waiting"], [data-status="decision"] { color: var(--warn); }
+[data-status="decision"] { color: var(--warn); }
 [data-status="blocked"], [data-status="stall"], [data-status="failure"],
 [data-status="stuck"], [data-status="error"] { color: var(--err); }
 button, input, select { font: inherit; color: inherit; }
@@ -391,14 +392,15 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 .lane-star, .member-star, .star-glyph { color: var(--muted); }
 :is(.lane-star, .member-star, .star-glyph):is([data-status="active"], [data-status="done"]) { color: var(--ok); }
 :is(.lane-star, .member-star, .star-glyph):is([data-status="running"], [data-status="working"]) { color: var(--info); }
-:is(.lane-star, .member-star, .star-glyph)[data-status="waiting"] { color: var(--warn); }
-:is(.lane-star, .member-star, .star-glyph)[data-status="blocked"] { color: var(--err); }
+:is(.lane-star, .member-star, .star-glyph)[data-status="decision"] { color: var(--warn); }
+:is(.lane-star, .member-star, .star-glyph):is([data-status="blocked"], [data-status="stuck"]) { color: var(--err); }
 .lane-star, .member-star {
 	fill: var(--surface);
 	fill: color-mix(in oklab, currentColor 14%, var(--surface));
 	stroke: currentColor;
 	stroke-width: 1.75px;
 }
+.member-star[data-retired] { stroke-dasharray: 3 2; }
 .star-glyph { fill: currentColor; font: 700 12px var(--font-sans); pointer-events: none; }
 .lane-halo, .member-halo { fill: none; stroke-width: 1.75px; vector-effect: non-scaling-stroke; pointer-events: none; }
 .member-halo[data-working="true"] { stroke: var(--info); stroke-dasharray: 2 3; }
@@ -868,7 +870,7 @@ function statusGlyph(status) {
 	switch (status) {
 		case 'done': case 'active': case 'live': return '✓';
 		case 'running': case 'working': return '●';
-		case 'waiting': case 'decision': return '▲';
+		case 'decision': return '▲';
 		case 'blocked': case 'stall': case 'failure': case 'stuck': case 'error': return '✕';
 		default: return '○';
 	}
@@ -884,11 +886,13 @@ function badge(status, text = label(status)) {
 const statusKey = [
 	['done', 'Done / active / live'],
 	['working', 'Running / working'],
-	['waiting', 'Decision / waiting'],
+	['decision', 'Decision / awaiting reply'],
 	['blocked', 'Error / failure / blocked / stalled / stuck'],
-	['idle', 'Idle / retired'],
+	['idle', 'Idle / retired without a result'],
 ];
-byId('status-key').append(...statusKey.map(([status, text]) => badge(status, text)));
+const retiredKey = badge('done', 'Retired (dashed outline keeps the result)');
+retiredKey.dataset.retired = 'true';
+byId('status-key').append(...statusKey.map(([status, text]) => badge(status, text)), retiredKey);
 function progress(value, total, name) {
 	const group = node('div', 'progress');
 	const count = node('span', 'mono', value + '/' + total);
@@ -1254,7 +1258,7 @@ function replayFrame() {
 	const visibleThreads = new Set();
 	function start(id, status, threadId) {
 		const live = known.get(id);
-		const member = { ...live, id, name: live?.name ?? id, role: live?.role ?? 'Worker', model: live?.model ?? '',
+		const member = { ...live, outcome: undefined, id, name: live?.name ?? id, role: live?.role ?? 'Worker', model: live?.model ?? '',
 			kind: live?.kind ?? 'sub', status, threadId, lastSeq: 0, lastMessage: '' };
 		members.set(id, member);
 		return member;
@@ -1274,6 +1278,7 @@ function replayFrame() {
 			const member = members.get(message.from);
 			if (member) {
 				member.status = message.tag;
+				member.outcome = message.tag;
 				results.set(member.id, message.tag);
 			}
 		}
@@ -1358,7 +1363,7 @@ function clip(text, length) {
 function isPeerMessage(message, coordinator) {
 	return message.from !== coordinator && message.to !== coordinator && message.from !== message.to;
 }
-const GROUP_STATUS_ORDER = ['idle', 'done', 'working', 'waiting', 'blocked'];
+const GROUP_STATUS_ORDER = ['idle', 'done', 'working', 'blocked'];
 function layoutConstellation(frame) {
 	const people = new Map(frame.members.map(member => [member.id, member]));
 	const coordinators = frame.members.filter(member => member.kind === 'main');
@@ -1686,19 +1691,33 @@ function drawConstellation(frame, layout, messages) {
 		if (oldKey === key) focusTarget = edge;
 		arrows.append(edge);
 	}
+	const flags = new Map();
+	for (const item of frame.attention ?? []) {
+		if (item.memberId === null) continue;
+		if (item.kind === 'stuck') flags.set(item.memberId, 'stuck');
+		else if (item.kind === 'decision' && !flags.has(item.memberId)) flags.set(item.memberId, 'decision');
+	}
 	for (const member of people.values()) {
 		const point = points.get(member.id);
 		const { x, y, r, depth } = point;
 		const group = svg('g', { class: 'member-node' });
 		const name = mention(member.name);
-		const title = (depth ? clip(name, 22) : name) + ' · ' + label(member.status);
+		const retired = member.status === 'retired';
+		const flag = retired ? undefined : flags.get(member.id);
+		const shown = flag ?? (retired && member.outcome ? member.outcome : member.status);
+		const statusText = flag === 'stuck' ? label(member.status) + ', may be stuck'
+			: flag === 'decision' ? label(member.status) + ', awaiting reply'
+			: retired && member.outcome ? label(member.outcome) + ', retired' : label(member.status);
+		const title = (depth ? clip(name, 22) : name) + ' · ' + statusText;
 		const description = member.description !== member.name ? member.description : '';
 		const halo = { class: 'member-halo', cx: x, cy: y, r: r + 5 };
 		if (member.status === 'working') halo['data-working'] = 'true';
-		group.append(svg('title', {}, [name + ' · ' + label(member.status), description].filter(Boolean).join(' · ')),
+		const star = { class: 'member-star', cx: x, cy: y, r, 'data-status': shown };
+		if (retired) star['data-retired'] = 'true';
+		group.append(svg('title', {}, [name + ' · ' + statusText, description].filter(Boolean).join(' · ')),
 			svg('circle', halo),
-			svg('circle', { class: 'member-star', cx: x, cy: y, r, 'data-status': member.status }),
-			starGlyph(x, y, member.status));
+			svg('circle', star),
+			starGlyph(x, y, shown));
 		if (depth > 0) {
 			const position = outwardLabel(point);
 			if (description && position['text-anchor'] === 'middle' && y < 0) position.y -= 12;

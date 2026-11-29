@@ -352,7 +352,6 @@ describe("Swarm constellation UI", () => {
 		store.completeMember("S1", "Done S1");
 		store.completeMember("S2", "Blocked S2", true);
 		const frame = store.getSnapshot();
-		frame.members.find(m => m.id === "S3")!.status = "waiting";
 
 		const { document, api } = makeHarness(html);
 		api.render(frame, { view: "Network", followLive: true, cursor: frame.messages.length, selection: undefined });
@@ -368,7 +367,7 @@ describe("Swarm constellation UI", () => {
 		};
 		const near = (p: { x: number; y: number }, q: { x: number; y: number }, max: number) => Math.hypot(p.x - q.x, p.y - q.y) <= max;
 
-		// Coordinator spawn, owner-edit, info, done, blocked, and waiting members render zero SVG edge arrows
+		// Coordinator spawn, owner-edit, info, done, and blocked members render zero SVG edge arrows
 		expect(all.some(el => el.classList.contains("edge-wait") || el.classList.contains("edge-spawn") || el.classList.contains("edge-trunk"))).toBe(false);
 		const coordMessages = frame.messages.filter(m => m.from === COORD.id || m.to === COORD.id);
 		expect(coordMessages.length).toBeGreaterThan(0);
@@ -445,5 +444,106 @@ describe("Swarm constellation UI", () => {
 		}
 		api.renderMembers(frame);
 		expect((preview(card("DomainStates")) as unknown as { open?: boolean } | undefined)?.open).toBe(true);
+	});
+
+	test("retired constellation leaves keep their outcome glyph with a retired marker", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		store.recordTaskBatch("Wave 1", [{ name: "S1", agent: "synth" }, { name: "S2", agent: "synth" }, { name: "S3", agent: "synth" }]);
+		store.completeMember("S1", "ok");
+		store.completeMember("S2", "bad", true);
+		for (const id of ["S1", "S2", "S3"]) store.retireMember(id);
+		const frame = store.getSnapshot();
+		const member = (id: string) => frame.members.find(m => m.id === id)!;
+		expect(member("S1")).toMatchObject({ status: "retired", outcome: "done" });
+		expect(member("S2")).toMatchObject({ status: "retired", outcome: "blocked" });
+		expect("outcome" in member("S3")).toBe(false);
+
+		// Replay derives retirement from endedAt vs. the scrubbed moment; place retirement just before the last message.
+		const moment = frame.messages.at(-1)!.timestamp;
+		const replayed = { ...frame, members: frame.members.map(m => m.status === "retired" ? { ...m, endedAt: moment - 1 } : m) };
+		for (const followLive of [true, false]) {
+			const { document, api } = makeHarness(renderSwarmHtml());
+			api.render(replayed, { view: "Network", followLive, cursor: frame.messages.length, selection: undefined });
+			const all = walk(document.getElementById("graph-svg"));
+			const star = (id: string) => {
+				const group = all.find(el => el.dataset.key === "member:" + id)!;
+				const nodes = walk(group);
+				return {
+					circle: nodes.find(el => el.tag === "circle" && el.classList.contains("member-star"))!,
+					glyph: nodes.find(el => el.tag === "text" && el.classList.contains("star-glyph"))!.textContent.trim(),
+					title: nodes.find(el => el.tag === "title")?.textContent ?? "",
+					label: group.getAttribute("aria-label") ?? "",
+				};
+			};
+			const expected = { S1: ["✓", "done", "Done, retired"], S2: ["✕", "blocked", "Blocked, retired"], S3: ["○", "retired", "Retired"] } as const;
+			for (const [id, [glyph, status, text]] of Object.entries(expected)) {
+				const shown = star(id);
+				expect(shown.glyph).toBe(glyph);
+				expect(shown.circle.getAttribute("data-status")).toBe(status);
+				expect(shown.circle.getAttribute("data-retired")).toBe("true");
+				expect(shown.label).toContain(text);
+				expect(shown.title).toContain(text);
+			}
+			expect(star("S3").label).not.toContain(", retired");
+		}
+	});
+
+	test("member stars flag live attention and the status key matches the graph", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		store.recordTaskBatch("Wave 1", ["S1", "S2", "S3"].map(name => ({ name, agent: "synth" })));
+		store.recordAgentMessage(COORD.id, "S1", "Fix it", "owner-edit");
+		const frame = store.getSnapshot();
+		expect(frame.attention).toContainEqual(expect.objectContaining({ kind: "decision", memberId: "S1" }));
+		const stuckItem = { id: "stuck-x", kind: "stuck", severity: "high", title: "@S2 may be stuck", why: "", memberId: "S2", seq: null, threadId: null };
+		frame.attention.push(stuckItem);
+
+		const starsFor = (followLive: boolean, shown = frame) => {
+			const { document, api } = makeHarness(renderSwarmHtml());
+			api.render(shown, { view: "Network", followLive, cursor: frame.messages.length, selection: undefined });
+			const all = walk(document.getElementById("graph-svg"));
+			const star = (id: string) => {
+				const group = all.find(el => el.dataset.key === "member:" + id)!;
+				const nodes = walk(group);
+				return {
+					status: nodes.find(el => el.tag === "circle" && el.classList.contains("member-star"))!.getAttribute("data-status"),
+					glyph: nodes.find(el => el.tag === "text" && el.classList.contains("star-glyph"))!.textContent.trim(),
+					label: group.getAttribute("aria-label") ?? "",
+				};
+			};
+			return { document, star };
+		};
+
+		const live = starsFor(true);
+		expect(live.star("S1").glyph).toBe("▲");
+		expect(live.star("S1").status).toBe("decision");
+		expect(live.star("S1").label).toContain("Working, awaiting reply");
+		expect(live.star("S2").glyph).toBe("✕");
+		expect(live.star("S2").status).toBe("stuck");
+		expect(live.star("S2").label).toContain("Working, may be stuck");
+		expect(live.star("S3").glyph).toBe("●");
+		expect(live.star("S3").status).toBe("working");
+
+		// A member with both items (state sorts decision before stuck) shows stuck.
+		const both = starsFor(true, { ...frame, attention: [...frame.attention, { ...stuckItem, id: "stuck-s1", memberId: "S1" }] }).star("S1");
+		expect(both.glyph).toBe("✕");
+		expect(both.status).toBe("stuck");
+		expect(both.label).toContain("Working, may be stuck");
+
+		// Replay has no attention history, so flags never show with Live off.
+		expect(starsFor(false).star("S1").glyph).toBe("●");
+
+		const key = walk(live.document.getElementById("status-key"));
+		expect(key.some(el => el.dataset.status === "waiting")).toBe(false);
+		const retired = key.filter(el => el.dataset.retired === "true");
+		expect(retired.length).toBe(1);
+		expect(retired[0].textContent).toContain("Retired (dashed outline");
+		expect(retired[0].dataset.status).toBe("done");
+		expect(key.find(el => el.textContent.includes("Decision / awaiting reply") && el.dataset.status)?.dataset.status).toBe("decision");
 	});
 });
