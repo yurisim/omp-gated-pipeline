@@ -1409,7 +1409,8 @@ function layoutConstellation(frame) {
 		if (!group.members.length) continue;
 		let priority = 0;
 		for (const member of group.members) {
-			priority = Math.max(priority, GROUP_STATUS_ORDER.indexOf(member.status));
+			const status = member.status === 'retired' ? member.outcome ?? 'idle' : member.status;
+			priority = Math.max(priority, GROUP_STATUS_ORDER.indexOf(status));
 			if (priority === GROUP_STATUS_ORDER.length - 1) break;
 		}
 		group.status = GROUP_STATUS_ORDER[priority];

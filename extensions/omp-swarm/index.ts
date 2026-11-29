@@ -184,6 +184,18 @@ function readYieldCompletion(content: unknown): { text: string; isError?: true }
 	return undefined;
 }
 
+export function readTaskFailures(text: string): Array<{ id: string; text: string }> {
+	const failures: Array<{ id: string; text: string }> = [];
+	for (const [, attrs, body] of text.matchAll(/<task-result\b([^>]*)>([\s\S]*?)<\/task-result>/g)) {
+		const id = /\bid="([^"]+)"/.exec(attrs)?.[1];
+		const status = /\bstatus="([^"]+)"/.exec(attrs)?.[1];
+		if (!id || !status || status.startsWith("completed")) continue;
+		const output = /<output>([\s\S]*?)<\/output>/.exec(body)?.[1].trim();
+		failures.push({ id, text: output || body.trim() || `Spawn ${status}` });
+	}
+	return failures;
+}
+
 function ensureStallTimer(ui: ExtensionContext["ui"]): void {
 	if (stallTimer !== null) return;
 	const notify = ui.notify.bind(ui);
@@ -382,6 +394,12 @@ export default function ompSwarmExtension(
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
 		const text = readText(event.content);
 		if (!text) return;
+		const { toolName, input } = event;
+		if (toolName === "wait" || toolName === "task" ||
+			(toolName === "read" && typeof input === "object" && input !== null &&
+				"path" in input && typeof input.path === "string" && input.path.startsWith("agent://"))) {
+			for (const failure of readTaskFailures(text)) store.failSpawn(failure.id, failure.text);
+		}
 		const from = ctx.agent?.id ?? COORDINATOR;
 		const frames = parseScreenshots(text);
 		if (frames.length) {

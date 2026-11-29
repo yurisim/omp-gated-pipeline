@@ -491,6 +491,35 @@ describe("Swarm constellation UI", () => {
 		}
 	});
 
+	test("unassigned workers lane keeps its retired members' result", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const laneStar = (scenario: "done" | "blocked" | "mixed") => {
+			const store = new SwarmStore();
+			store.registerMember(COORD);
+			for (const id of ["W1", "W2"]) store.registerMember({ id, name: id, role: "Worker", kind: "sub" });
+			// "mixed": W1 is still working and W2 retired successfully after it; the lane must stay working.
+			if (scenario !== "mixed") store.completeMember("W1", "ok");
+			store.completeMember("W2", scenario === "blocked" ? "bad" : "ok", scenario === "blocked");
+			for (const id of scenario === "mixed" ? ["W2"] : ["W1", "W2"]) store.retireMember(id);
+			const frame = store.getSnapshot();
+			const { document, api } = makeHarness(renderSwarmHtml());
+			api.render(frame, { view: "Network", followLive: true, cursor: frame.messages.length, selection: undefined });
+			const lane = walk(document.getElementById("graph-svg")).find(el => el.dataset.key === "lane:workers")!;
+			expect(lane).toBeDefined();
+			const nodes = walk(lane);
+			return {
+				status: nodes.find(el => el.tag === "circle" && el.classList.contains("lane-star"))!.getAttribute("data-status"),
+				glyph: nodes.find(el => el.tag === "text" && el.classList.contains("star-glyph"))!.textContent.trim(),
+			};
+		};
+		const done = laneStar("done");
+		expect(done.status).toBe("done");
+		expect(done.glyph).toBe("✓");
+		expect(laneStar("blocked").status).toBe("blocked");
+		expect(laneStar("mixed").status).toBe("working");
+	});
+
 	test("member stars flag live attention and the status key matches the graph", async () => {
 		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
 		const { SwarmStore } = await import(STATE);

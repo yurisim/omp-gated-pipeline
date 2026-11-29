@@ -182,6 +182,31 @@ describe("SwarmStore", () => {
 		}
 	});
 
+	test("SwarmStore failSpawn blocks only members still working", async () => {
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		expect(typeof store.failSpawn).toBe("function");
+		store.recordTaskBatch("Wave 1", [{ name: "Live" }, { name: "Finished" }, { name: "Failed" }, { name: "Retired" }]);
+		store.completeMember("Finished", "Run finished");
+		store.completeMember("Failed", "Real failure", true);
+		store.completeMember("Retired", "Retired run finished");
+		store.retireMember("Retired");
+		store.failSpawn("Live", "Spawn failed");
+		store.failSpawn("Finished", "stale failure");
+		store.failSpawn("Failed", "stale failure");
+		store.failSpawn("Retired", "stale failure");
+		store.failSpawn("Ghost", "unknown id");
+		const snap = store.getSnapshot();
+		const member = (id: string) => snap.members.find(m => m.id === id);
+		expect(member("Live")?.status).toBe("blocked");
+		expect(member("Finished")?.status).toBe("done");
+		expect(member("Failed")?.status).toBe("blocked");
+		expect(member("Retired")).toMatchObject({ status: "retired", outcome: "done" });
+		expect(member("Ghost")).toBeUndefined();
+		expect(snap.messages.filter(m => m.text.includes("stale failure"))).toEqual([]);
+		expect(snap.messages.some(m => m.from === "Live" && m.tag === "blocked" && m.text.includes("Spawn failed"))).toBe(true);
+	});
+
 	test("SwarmStore single wave of three fires auto-start once", async () => {
 		const { SwarmStore } = await import(STATE);
 		let fired = 0;
@@ -1213,6 +1238,119 @@ describe("ompSwarmExtension", () => {
 			expect(snap.members.find(m => m.id === "FixWizard")?.description).toBe("src/wizard.ts");
 			expect(snap.members.find(m => m.id === "Bare")?.description).toBe("");
 			expect(snap.messages.some(m => m.from === "task")).toBe(false);
+		} finally {
+			await command.handler("stop", ctx);
+		}
+	});
+
+	test("readTaskFailures returns only settled non-completed task results with their output", async () => {
+		const { readTaskFailures } = await import(EXT);
+		expect(typeof readTaskFailures).toBe("function");
+		const block = (attrs: string, body: string) => `<task-result ${attrs}>${body}</task-result>`;
+		expect(readTaskFailures([
+			block('id="A" agent="synth" status="failed (exit 1)"', "\n<output>\n  boom  \n</output>\n"),
+			block('id="B" status="completed"', "<output>ok</output>"),
+			block('id="C" status="aborted"', "\n  partial log  \n"),
+			block('id="D" status="cancelled"', "<output>   </output>"),
+			block('id="E" status="completed (yielded)"', ""),
+			block('status="failed"', "<output>no id</output>"),
+			block('id="F"', "<output>no status</output>"),
+			block('id="G" status="failed"', ""),
+		].join("\n"))).toEqual([
+			{ id: "A", text: "boom" },
+			{ id: "C", text: "partial log" },
+			{ id: "D", text: "<output>   </output>" },
+			{ id: "G", text: "Spawn failed" },
+		]);
+		expect(readTaskFailures("no task results here")).toEqual([]);
+		expect(readTaskFailures('<task-result id="X" status="failed">unterminated')).toEqual([]);
+	});
+
+	test("failed task spawns turn their member blocked instead of working forever", async () => {
+		const { default: ompSwarmExtension } = await import(EXT);
+		const handlers = new Map<string, ExtensionHandler[]>();
+		const commands = new Map<string, ExtensionCommand>();
+		const notes: string[] = [];
+		ompSwarmExtension(
+			{
+				on: (event: string, handler: ExtensionHandler) => handlers.set(event, [...(handlers.get(event) ?? []), handler]),
+				registerCommand: (name: string, command: ExtensionCommand) => commands.set(name, command),
+			},
+			{ openUrl: () => false },
+		);
+		const ctx: ExtensionContext = {
+			cwd: ".",
+			agent: { kind: "main", id: "main", name: "main", depth: 0 },
+			models: { current: () => ({ id: "m" }) },
+			ui: { notify: (m: string) => notes.push(m) },
+		};
+		const command = commands.get("omp-swarm")!;
+		const emit = async (event: string, payload: Record<string, unknown>) => {
+			for (const h of handlers.get(event) ?? []) await h({ type: event, ...payload }, ctx);
+		};
+		try {
+			await command.handler("stop", ctx);
+			await command.handler("reset", ctx);
+			notes.length = 0;
+			await command.handler("", ctx);
+			await emit("tool_call", {
+				toolName: "task",
+				toolCallId: "f1",
+				input: {
+					tasks: [
+						{ name: "RevA", agent: "adversarial-reviewer" },
+						{ name: "RevB", agent: "adversarial-reviewer-alt" },
+						{ name: "RevC", agent: "scout" },
+						{ name: "RevD", agent: "synth" },
+						{ name: "RevE", agent: "synth" },
+					],
+				},
+			});
+			await emit("tool_result", {
+				toolName: "wait",
+				toolCallId: "f2",
+				content: [{
+					type: "text",
+					text: '<task-result id="RevA" agent="adversarial-reviewer" status="failed (exit 1)" duration="101ms">\n\n<output>\nError: Agent "RevA" is already owned by another session generation.\n</output>\n</task-result>\n<task-result id="RevC" agent="scout" status="completed" duration="3s">\n<output>\nok\n</output>\n</task-result>',
+				}],
+				isError: false,
+			});
+			// The same failure arrives through `task` (foreground) and through `read agent://…` in a nested coordinator.
+			await emit("tool_result", {
+				toolName: "task",
+				toolCallId: "f3",
+				content: [{ type: "text", text: '<task-result id="RevD" agent="synth" status="aborted">\n<output>\nRevD aborted by user\n</output>\n</task-result>' }],
+				isError: false,
+			});
+			const nestedCtx = { ...ctx, agent: { kind: "sub", id: "Nested", name: "Nested", depth: 1 } };
+			for (const h of handlers.get("tool_result") ?? []) {
+				await h({
+					type: "tool_result",
+					toolName: "read",
+					toolCallId: "f4",
+					input: { path: "agent://RevE" },
+					content: [{ type: "text", text: '<task-result id="RevE" agent="synth" status="failed (exit 2)">\n<output>\nRevE crashed\n</output>\n</task-result>' }],
+					isError: false,
+				}, nestedCtx);
+			}
+			// Reading or grepping a file that quotes an envelope (a plan, a test) is not a spawn result.
+			const quoted = '<task-result id="RevB" agent="adversarial-reviewer-alt" status="failed (exit 1)">\n<output>\nquoted in a doc\n</output>\n</task-result>';
+			await emit("tool_result", { toolName: "read", toolCallId: "f5", input: { path: "local://plan.md" }, content: [{ type: "text", text: quoted }], isError: false });
+			await emit("tool_result", { toolName: "grep", toolCallId: "f6", input: { pattern: "task-result" }, content: [{ type: "text", text: quoted }], isError: false });
+			const url = notes.map(n => n.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0]).find(Boolean);
+			expect(url).toBeDefined();
+			const snap = (await (await fetch(`${url}/api/state`)).json()) as SwarmSnapshot;
+			const status = (id: string) => snap.members.find(m => m.id === id)?.status;
+			expect(status("RevA")).toBe("blocked");
+			expect(snap.messages.some(m => m.from === "RevA" && m.tag === "blocked" && m.text.includes("already owned by another session generation"))).toBe(true);
+			expect(status("RevB")).toBe("working");
+			expect(snap.messages.some(m => m.text.includes("quoted in a doc"))).toBe(false);
+			expect(status("RevC")).toBe("working");
+			expect(status("RevD")).toBe("blocked");
+			expect(status("RevE")).toBe("blocked");
+			expect(snap.messages.some(m => m.from === "RevD" && m.tag === "blocked" && m.text.includes("RevD aborted by user"))).toBe(true);
+			expect(snap.messages.some(m => m.from === "RevE" && m.tag === "blocked" && m.text.includes("RevE crashed"))).toBe(true);
+			expect(snap.threads.find(t => t.memberIds.includes("RevA"))?.status).toBe("blocked");
 		} finally {
 			await command.handler("stop", ctx);
 		}

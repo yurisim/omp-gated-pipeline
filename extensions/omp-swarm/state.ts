@@ -341,6 +341,11 @@ export class SwarmStore implements SwarmStoreLike {
 		this.publish();
 	}
 
+	failSpawn(id: string, text: string): void {
+		if (this.members.get(id)?.member.status !== "working") return;
+		this.completeMember(id, text, true);
+	}
+
 	retireMember(id: string): void {
 		const member = this.members.get(id)?.member;
 		if (!member || member.status === "retired") return;
