@@ -472,6 +472,39 @@ describe("SwarmStore", () => {
 			"Make triage tokenBudget user-configurable (3)",
 		]);
 	});
+
+	test("SwarmStore renders JSON object results as Markdown before clipping", async () => {
+		const { SwarmStore, jsonToMarkdown } = await import(STATE);
+		expect(typeof jsonToMarkdown).toBe("function");
+		const raw = JSON.stringify({
+			summary: "Keys are optional.",
+			files: [{ path: "libs/chat.ts:1-9", description: "Shared transport." }],
+			checks: "ok",
+			specConflict: [],
+			meta: { tookMs: 5 },
+			report: "## LLM flexibility\n- Keyless: yes",
+		});
+		expect(jsonToMarkdown(raw)).toBe([
+			"Keys are optional.",
+			"**Files**\n- `libs/chat.ts:1-9` — Shared transport.",
+			"**Checks:** ok",
+			"**Spec conflict:** none",
+			"**Meta**\n- **Took ms:** 5",
+			"**Report**\n## LLM flexibility\n- Keyless: yes",
+		].join("\n\n"));
+		expect(jsonToMarkdown("Result:\n```json\n{}\n```")).toBeNull();
+		expect(jsonToMarkdown("[1]")).toBeNull();
+
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		store.recordTaskBatch("Wave 1", [{ name: "Scout" }]);
+		const long = JSON.stringify({ summary: "Short lede.", report: "Intro\n" + "x ".repeat(2000) });
+		store.completeMember("Scout", long);
+		const done = store.getSnapshot().messages.find(m => m.from === "Scout" && m.tag === "done")!;
+		expect(done.text.startsWith("Short lede.\n\n**Report**\n")).toBe(true);
+		expect(done.text).toHaveLength(2000);
+		expect(done.jsonPayload).toMatchObject({ summary: "Short lede." });
+	});
 });
 
 interface StubStore {

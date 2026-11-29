@@ -48,6 +48,47 @@ export function parseSynthOutput(raw: string): { edits?: string[]; specConflict?
 	return value;
 }
 
+function mdLabel(key: string): string {
+	const text = key.replace(/[_-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").trim().toLowerCase();
+	return text.charAt(0).toUpperCase() + text.slice(1);
+}
+
+function mdIsEmpty(v: unknown): boolean {
+	return v === null || v === "" || (Array.isArray(v) && !v.length) || (isObject(v) && !Object.keys(v).length);
+}
+
+function mdInline(v: unknown): string {
+	if (typeof v === "string") return v.replace(/\s*\r?\n\s*/g, " ").trim();
+	if (typeof v === "number" || typeof v === "boolean") return String(v);
+	if (mdIsEmpty(v)) return "none";
+	return `\`${JSON.stringify(v)}\``;
+}
+
+function mdItem(v: unknown): string {
+	if (!isObject(v) || !Object.keys(v).length) return mdInline(v);
+	const parts = Object.entries(v).filter(([, x]) => !mdIsEmpty(x)).map(([k, x]) =>
+		/^(path|file|id|name)$/i.test(k) && typeof x === "string" && !x.includes("`") ? `\`${x}\`` : mdInline(x));
+	return parts.length ? parts.join(" \u2014 ") : "none";
+}
+
+export function jsonToMarkdown(raw: string): string | null {
+	const obj = parseObject(raw.trim());
+	if (!obj) return null;
+	const blocks: string[] = [];
+	const hasSummary = typeof obj.summary === "string" && obj.summary.trim() !== "";
+	if (hasSummary) blocks.push((obj.summary as string).trim());
+	for (const [key, v] of Object.entries(obj)) {
+		if (hasSummary && key === "summary") continue;
+		const L = mdLabel(key);
+		if (mdIsEmpty(v)) blocks.push(`**${L}:** none`);
+		else if (typeof v === "string") blocks.push(v.includes("\n") ? `**${L}**\n${v.trim()}` : `**${L}:** ${v.trim()}`);
+		else if (typeof v === "number" || typeof v === "boolean") blocks.push(`**${L}:** ${v}`);
+		else if (Array.isArray(v)) blocks.push(`**${L}**\n` + v.map(x => `- ${mdItem(x)}`).join("\n"));
+		else if (isObject(v)) blocks.push(`**${L}**\n` + Object.entries(v).map(([k, x]) => `- **${mdLabel(k)}:** ${mdInline(x)}`).join("\n"));
+	}
+	return blocks.length ? blocks.join("\n\n") : null;
+}
+
 export function extractAgentTarget(path: string): string | null {
 	if (!path.startsWith("agent://")) return null;
 	const id = path.slice("agent://".length);
@@ -296,7 +337,7 @@ export class SwarmStore implements SwarmStoreLike {
 		entry.outcome = outcome;
 		member.status = outcome;
 		member.endedAt = Date.now();
-		this.appendMessage(id, this.mainId, outputText, outcome, payload);
+		this.appendMessage(id, this.mainId, jsonToMarkdown(outputText) ?? outputText, outcome, payload);
 		this.publish();
 	}
 
