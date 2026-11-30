@@ -440,6 +440,54 @@ describe("SwarmStore", () => {
 		}
 	});
 
+	test("SwarmStore pauses stall checks while a user question is open and restarts the clock on resume", async () => {
+		const { SwarmStore } = await import(STATE);
+		setSystemTime(new Date(T0));
+		try {
+			const store = new SwarmStore({ stallThresholdMs: 1000 });
+			expect(typeof store.pauseStalls).toBe("function");
+			store.registerMember(COORD);
+			store.recordTaskBatch("Wave 1", [{ name: "S1" }, { name: "S2" }]);
+			store.recordAgentMessage("coordinator", "S1", "Apply ADV1", "owner-edit");
+			store.pauseStalls("tool:q1", "coordinator");
+			expect(store.checkStalls(T0 + 5000)).toEqual([]);
+			store.pauseStalls("plan:r1", null);
+			store.resumeStalls("tool:q1", T0 + 6000);
+			expect(store.checkStalls(T0 + 8000)).toEqual([]);
+			store.resumeStalls("unknown", T0 + 8500);
+			expect(store.checkStalls(T0 + 8600)).toEqual([]);
+			store.resumeStalls("plan:r1", T0 + 9000);
+			expect(store.checkStalls(T0 + 9999)).toEqual([]);
+			const alerts = store.checkStalls(T0 + 10_000);
+			expect(stalled(alerts)).toEqual(["S1", "S2"]);
+			expect(alerts.map(m => [m.from, m.to, m.subjectId]).sort()).toEqual([
+				["monitor", "coordinator", "S1"],
+				["monitor", "coordinator", "S2"],
+			]);
+			expect(alerts.find(m => m.subjectId === "S1")!.text).toContain("owner edit");
+			expect(store.getSnapshot().messages.filter(m => m.tag !== "stall").every(m => !("subjectId" in m))).toBe(true);
+
+			const owned = new SwarmStore({ stallThresholdMs: 1000 });
+			owned.registerMember(COORD);
+			owned.recordTaskBatch("Wave 1", [{ name: "S3" }]);
+			owned.pauseStalls("tool:q2", "S3");
+			owned.pauseStalls("plan:r2", null);
+			owned.resumeStallsFor("S3", T0 + 2000);
+			expect(owned.checkStalls(T0 + 5000)).toEqual([]);
+			owned.resumeStalls("plan:r2", T0 + 6000);
+			expect(owned.checkStalls(T0 + 6999)).toEqual([]);
+			expect(stalled(owned.checkStalls(T0 + 7000))).toEqual(["S3"]);
+
+			owned.pauseStalls("tool:q3", "coordinator");
+			owned.reset();
+			owned.registerMember(COORD);
+			owned.recordTaskBatch("Wave 2", [{ name: "S4" }]);
+			expect(stalled(owned.checkStalls(T0 + 1000))).toEqual(["S4"]);
+		} finally {
+			setSystemTime();
+		}
+	});
+
 	test("SwarmStore applyPlanLayout sets the goal, task descriptions and outcome threads", async () => {
 		const { SwarmStore } = await import(STATE);
 		const store = new SwarmStore();
@@ -990,6 +1038,8 @@ describe("ompSwarmExtension", () => {
 			expect(frame.status).toBe(200);
 			expect(frame.headers.get("content-type")).toContain("image/png");
 			await frame.arrayBuffer();
+			// An open plan review pauses stall warnings swarm-wide; resolve it before the timed stall scenario.
+			await emit("plan_review_resolved", { reviewId: "rv1", choice: "execute" });
 
 			// A sub-agent's tool call counts as activity, so only R2 and R3 stall past the 10-minute threshold.
 			const base = Date.now();

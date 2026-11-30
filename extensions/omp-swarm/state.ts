@@ -180,6 +180,8 @@ export class SwarmStore implements SwarmStoreLike {
 	private readonly members = new Map<string, MemberEntry>();
 	private readonly taskDescriptions = new Map<string, string>();
 	private readonly stalls = new Map<string, Stall>();
+	private readonly stallPauses = new Map<string, string | null>();
+	private stallClockAt = 0;
 	private readonly reel: Omit<SwarmReelFrame, "index">[] = [];
 	// Fixed-size history: position is derived from the monotonically increasing sequence.
 	private readonly messages: SwarmMessage[] = [];
@@ -360,7 +362,27 @@ export class SwarmStore implements SwarmStoreLike {
 		return this.reel[index]?.path ?? null;
 	}
 
+	pauseStalls(key: string, ownerId: string | null): void {
+		this.stallPauses.set(key, ownerId);
+	}
+
+	resumeStalls(key: string, now = Date.now()): void {
+		if (!this.stallPauses.delete(key)) return;
+		if (!this.stallPauses.size) this.stallClockAt = now;
+	}
+
+	resumeStallsFor(ownerId: string, now = Date.now()): void {
+		let deleted = false;
+		for (const [key, owner] of this.stallPauses) {
+			if (owner !== ownerId) continue;
+			this.stallPauses.delete(key);
+			deleted = true;
+		}
+		if (deleted && !this.stallPauses.size) this.stallClockAt = now;
+	}
+
 	checkStalls(now = Date.now()): SwarmMessage[] {
+		if (this.stallPauses.size) return [];
 		const alerts: SwarmMessage[] = [];
 		// Done workers can have pending owner edits, but a fully inactive swarm stays quiet.
 		let working = false;
@@ -374,7 +396,7 @@ export class SwarmStore implements SwarmStoreLike {
 
 		const overdueEdits = new Map<string, SwarmMessage>();
 		for (const message of this.messages) {
-			if (message.tag !== "owner-edit" || now - message.timestamp < this.stallThresholdMs) continue;
+			if (message.tag !== "owner-edit" || now - Math.max(message.timestamp, this.stallClockAt) < this.stallThresholdMs) continue;
 			const recipient = this.members.get(message.to);
 			if (!recipient || recipient.member.status === "retired" || recipient.lastSentSeq > message.seq) continue;
 			const oldest = overdueEdits.get(message.to);
@@ -383,11 +405,11 @@ export class SwarmStore implements SwarmStoreLike {
 		for (const { member } of this.members.values()) {
 			const { id, lastSeq, lastActivityAt, status } = member;
 			const edit = overdueEdits.get(id);
-			if (!edit && (status !== "working" || now - lastActivityAt < this.stallThresholdMs)) continue;
+			if (!edit && (status !== "working" || now - Math.max(lastActivityAt, this.stallClockAt) < this.stallThresholdMs)) continue;
 			const stall = this.stalls.get(id);
 			if (stall && stall.lastSeq === lastSeq && (stall.alerts >= 3 || now - stall.lastAlertAt < this.stallThresholdMs)) continue;
 			const reason = edit ? `has not answered owner edit #${edit.seq}` : "has not sent an update";
-			const message = this.appendMessage("monitor", this.mainId, `@${id} ${reason} (last #${lastSeq}).`, "stall", null, now);
+			const message = this.appendMessage("monitor", this.mainId, `@${id} ${reason} (last #${lastSeq}).`, "stall", null, now, id);
 			this.stalls.set(id, {
 				lastSeq, alerts: stall?.lastSeq === lastSeq ? stall.alerts + 1 : 1, lastAlertAt: now,
 				message, ownerEditSeq: edit?.seq ?? null,
@@ -535,6 +557,8 @@ export class SwarmStore implements SwarmStoreLike {
 		this.messages.length = 0;
 		this.taskDescriptions.clear();
 		this.stalls.clear();
+		this.stallPauses.clear();
+		this.stallClockAt = 0;
 		this.reel.length = 0;
 		this.publish();
 	}
@@ -560,7 +584,7 @@ export class SwarmStore implements SwarmStoreLike {
 		if (threadId !== null) this.threads.get(threadId)?.memberIds.add(member.id);
 	}
 
-	private appendMessage(from: string, to: string, text: string, tag: MessageTag, payload: Record<string, unknown> | null, timestamp = Date.now()): SwarmMessage {
+	private appendMessage(from: string, to: string, text: string, tag: MessageTag, payload: Record<string, unknown> | null, timestamp = Date.now(), subjectId?: string): SwarmMessage {
 		const sender = this.members.get(from);
 		const recipient = this.members.get(to);
 		const frames = parseScreenshots(text);
@@ -570,6 +594,7 @@ export class SwarmStore implements SwarmStoreLike {
 			from, to, tag, text: text.slice(0, 2000),
 			jsonPayload: payload === null ? null : copyJsonPayload(payload),
 			threadId: recipient?.member.threadId ?? sender?.member.threadId ?? null,
+			...(subjectId !== undefined ? { subjectId } : {}),
 		});
 		if (this.maxMessages > 0) this.messages[(message.seq - 1) % this.maxMessages] = message;
 		for (const frame of frames) {

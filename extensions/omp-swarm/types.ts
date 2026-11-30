@@ -49,6 +49,8 @@ export interface SwarmMessage {
 	text: string;
 	jsonPayload: Record<string, unknown> | null;
 	threadId: string | null;
+	/** Member a monitor notice is about (set only on `stall` messages). */
+	subjectId?: string;
 }
 
 export interface SwarmSnapshot {

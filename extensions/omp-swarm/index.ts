@@ -341,6 +341,7 @@ export default function ompSwarmExtension(
 	// The resolved event only has a review id and choice; the requested event carries the title/path.
 	observe("plan_review_requested", event => {
 		if (typeof event.reviewId !== "string") return;
+		store.pauseStalls(`plan:${event.reviewId}`, null);
 		const title = (typeof event.title === "string" && event.title.trim()) ||
 			(typeof event.planFilePath === "string" && event.planFilePath.trim());
 		if (title) pendingPlan = { id: event.reviewId, title };
@@ -349,6 +350,7 @@ export default function ompSwarmExtension(
 	});
 
 	observe("plan_review_resolved", event => {
+		if (typeof event.reviewId === "string") store.resumeStalls(`plan:${event.reviewId}`);
 		if (!pendingPlan || event.reviewId !== pendingPlan.id) return;
 		const { title } = pendingPlan;
 		pendingPlan = undefined;
@@ -359,6 +361,7 @@ export default function ompSwarmExtension(
 
 	observe("tool_call", (event, ctx) => {
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
+		if (event.toolName === "ask" && typeof event.toolCallId === "string") store.pauseStalls(`tool:${event.toolCallId}`, ctx.agent?.id ?? COORDINATOR);
 		if (event.toolName !== "task" && event.toolName !== "write") return;
 		const input = event.input;
 		if (typeof input !== "object" || input === null) return;
@@ -392,6 +395,7 @@ export default function ompSwarmExtension(
 
 	observe("tool_result", (event, ctx) => {
 		if (ctx.agent) store.noteActivity(ctx.agent.id);
+		if (typeof event.toolCallId === "string") store.resumeStalls(`tool:${event.toolCallId}`);
 		const text = readText(event.content);
 		if (!text) return;
 		const { toolName, input } = event;
@@ -411,6 +415,7 @@ export default function ompSwarmExtension(
 	observe("agent_end", (event, ctx) => {
 		const agent = ctx.agent;
 		const messages = event.messages;
+		if (agent) store.resumeStallsFor(agent.id);
 		if (agent?.kind !== "sub" || !Array.isArray(messages)) return;
 		for (let i = messages.length - 1; i >= 0; i--) {
 			const message: unknown = messages[i];
@@ -428,6 +433,7 @@ export default function ompSwarmExtension(
 	});
 
 	observe("session_shutdown", (_event, ctx) => {
+		if (ctx.agent) store.resumeStallsFor(ctx.agent.id);
 		if (ctx.agent?.kind === "sub") store.retireMember(ctx.agent.id);
 		else if (ctx.agent?.kind === "main") {
 			stopStallTimer();
