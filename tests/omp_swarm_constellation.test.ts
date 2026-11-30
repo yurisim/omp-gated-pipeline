@@ -575,4 +575,38 @@ describe("Swarm constellation UI", () => {
 		expect(retired[0].dataset.status).toBe("done");
 		expect(key.find(el => el.textContent.includes("Decision / awaiting reply") && el.dataset.status)?.dataset.status).toBe("decision");
 	});
+
+	test("member Mentions and selected detail explain a live stall flag", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		store.recordTaskBatch("Wave 1", ["S1", "S2"].map(name => ({ name, agent: "synth" })));
+		const frame = store.getSnapshot();
+		const base = frame.messages.at(-1)!;
+		const notice = (seq: number, id: string) => ({
+			seq, timestamp: base.timestamp + seq, from: "monitor", to: COORD.id, tag: "stall" as const,
+			text: `@${id} has not sent an update (last #${base.seq}).`, jsonPayload: null, threadId: base.threadId, subjectId: id,
+		});
+		const s1Notice = notice(base.seq + 1, "S1");
+		const s2Notice = notice(base.seq + 2, "S2");
+		frame.messages.push(s1Notice, s2Notice);
+		frame.attention.push({ id: `stuck-${s1Notice.seq}`, kind: "stuck", severity: "high", title: "@S1 may be stuck",
+			why: s1Notice.text, memberId: "S1", seq: s1Notice.seq, threadId: base.threadId });
+
+		const { document, api } = makeHarness(renderSwarmHtml());
+		api.render(frame, { view: "Mentions", followLive: true, cursor: frame.messages.length, selection: { kind: "member", id: "S1" } });
+		const keys = walk(document.getElementById("mention-items")).map(el => el.dataset.key).filter(Boolean);
+		expect(keys).toContain(String(s1Notice.seq));
+		expect(keys).not.toContain(String(s2Notice.seq));
+
+		const detail = walk(document.getElementById("graph-detail"));
+		const text = document.getElementById("graph-detail").textContent;
+		expect(text).toContain("May be stuck");
+		expect(text).toContain("has not sent an update");
+		expect(detail.some(el => el.tag === "button" && el.textContent === `Show #${s1Notice.seq}`)).toBe(true);
+
+		api.render(frame, { view: "Mentions", followLive: true, cursor: frame.messages.length, selection: { kind: "member", id: "S2" } });
+		expect(document.getElementById("graph-detail").textContent).not.toContain("May be stuck");
+	});
 });

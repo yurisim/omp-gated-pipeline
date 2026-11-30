@@ -428,6 +428,8 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 .lane-member-link { font-weight: 650; }
 .member-last, .lane-member-last { align-items: baseline; flex-wrap: nowrap; }
 :is(.member-last, .lane-member-last) > .message { flex: 1; min-inline-size: 0; }
+.member-alert { align-items: baseline; }
+.member-alert > .message { flex: 1; min-inline-size: 0; }
 .lane-close { font-size: 1rem; line-height: 1; }
 @media (min-width: 60rem) {
 	.graph-workspace { grid-template-columns: minmax(0, 1fr) 23rem; grid-template-rows: minmax(0, 1fr); }
@@ -957,11 +959,19 @@ function messagePreview(text, key) {
 	preview.append(summary, details);
 	return preview;
 }
-function memberCard(member, view) {
+function memberCard(member, view, alerts = []) {
 	const el = node('article', 'card');
 	const title = node('div', 'row between');
 	title.append(node('h3', '', mention(member.name)), badge(member.status));
 	el.append(title, muted([member.role, member.model].filter(Boolean).join(' · ')));
+	for (const item of alerts) {
+		const row = node('div', 'row member-alert');
+		const why = node('span', 'message md-inline');
+		why.append(renderInline(item.why));
+		row.append(badge(item.kind, item.kind === 'stuck' ? 'May be stuck' : 'Awaiting reply'), why);
+		if (item.seq !== null) row.append(actionButton('Show #' + item.seq, () => selectGraph('message', item.seq)));
+		el.append(row);
+	}
 	if (view === 'members') {
 		el.id = 'member-' + member.id;
 		el.classList.add('jumpable');
@@ -1746,14 +1756,15 @@ function renderGraph() {
 	const member = selection?.kind === 'member' ? layout.people.get(selection.id) : undefined;
 	const lane = selection?.kind === 'lane' ? layout.lanes.find(entry => entry.id === selection.id) : undefined;
 	const scope = mentionScope(layout);
-	const messages = scope ? frame.messages.filter(message => scope.has(message.from) || scope.has(message.to)) : frame.messages;
+	const messages = scope ? frame.messages.filter(message => scope.has(message.from) || scope.has(message.to) || (message.subjectId !== undefined && scope.has(message.subjectId))) : frame.messages;
 	drawConstellation(frame, layout, messages);
 	const message = selection?.kind === 'message' ? frame.messages.find(entry => entry.seq === selection.id) : frame.messages.at(-1);
 	const detail = byId('graph-detail');
 	const active = document.activeElement;
 	const detailKey = lane && detail.firstElementChild?.dataset.lane === lane.id && detail.contains(active)
 		? active.dataset.key : undefined;
-	const card = member ? memberCard(member, 'graph') : lane ? laneCard(lane, frame)
+	const alerts = member ? (frame.attention ?? []).filter(item => item.memberId === member.id && (item.kind === 'stuck' || item.kind === 'decision')) : [];
+	const card = member ? memberCard(member, 'graph', alerts) : lane ? laneCard(lane, frame)
 		: message ? messageCard(message, false) : muted('Select a lane, member, or message.');
 	detail.replaceChildren(card);
 	if (detailKey) {
