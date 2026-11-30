@@ -371,6 +371,7 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 .line-key.peer { border: 0; block-size: 2px; color: color-mix(in oklab, var(--brand-cyan) 65%, var(--muted)); }
 .line-key.peer path { stroke: currentColor; stroke-width: 2; }
 .graph-workspace, .graph-side { display: grid; gap: .75rem; min-inline-size: 0; }
+.graph-resizer { display: none; }
 .graph-stage { position: relative; min-inline-size: 0; }
 .graph-scroll {
 	border: 1px solid color-mix(in oklab, var(--brand-cyan) 22%, var(--border));
@@ -432,7 +433,11 @@ pre { margin-block: .45rem 0; padding: .55rem; background: var(--dusk); border: 
 .member-alert > .message { flex: 1; min-inline-size: 0; }
 .lane-close { font-size: 1rem; line-height: 1; }
 @media (min-width: 60rem) {
-	.graph-workspace { grid-template-columns: minmax(0, 1fr) 23rem; grid-template-rows: minmax(0, 1fr); }
+	.graph-workspace { column-gap: 0; grid-template-columns: minmax(0, 1fr) .75rem clamp(16rem, var(--side-width, 23rem), 70%); grid-template-rows: minmax(0, 1fr); }
+	.graph-resizer { display: block; position: relative; cursor: col-resize; touch-action: none; }
+	.graph-resizer::before { content: ''; position: absolute; inset-block: 0; inset-inline-start: calc(50% - 1px); inline-size: 2px; border-radius: 1px; background: var(--border); }
+	.graph-resizer:is(:hover, :focus-visible, [data-dragging])::before { inset-inline-start: calc(50% - 2px); inline-size: 4px; background: var(--accent); }
+	.graph-resizer:focus-visible { outline: none; }
 	.graph-side { align-content: start; contain: size; overflow: auto; }
 	body:has(> main > #panel-Graph:not([hidden])) { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; min-block-size: 100dvh; }
 	main.shell:has(> #panel-Graph:not([hidden])) { display: grid; }
@@ -462,6 +467,8 @@ main.shell:has(> #panel-Graph:not([hidden])) { max-inline-size: none; margin-inl
 	:root { scrollbar-color: auto; }
 	body { background-image: none; }
 	.graph-scroll { background: Canvas; border-color: CanvasText; }
+	.graph-resizer::before { forced-color-adjust: none; background: CanvasText; }
+	.graph-resizer:is(:hover, :focus-visible, [data-dragging])::before { background: Highlight; }
 	.card, .dense-list, [role="tab"][aria-selected="true"] { box-shadow: none; }
 	header { backdrop-filter: none; -webkit-backdrop-filter: none; background: Canvas; }
 	.brand-mark { background: Canvas; color: CanvasText; border: 1px solid CanvasText; }
@@ -584,7 +591,7 @@ main.shell:has(> #panel-Graph:not([hidden])) { max-inline-size: none; margin-inl
 				<button type="button" data-view="Mentions" aria-pressed="false">Mentions</button>
 			</div>
 		</div>
-		<div class="graph-workspace">
+		<div id="graph-workspace" class="graph-workspace">
 			<div class="graph-stage">
 				<div class="zoom-controls" role="group" aria-label="Constellation zoom">
 					<button type="button" id="zoom-in" aria-label="Zoom in">+</button>
@@ -598,7 +605,8 @@ main.shell:has(> #panel-Graph:not([hidden])) { max-inline-size: none; margin-inl
 					<span><svg class="line-key peer" aria-hidden="true" viewBox="0 0 28 2"><path d="M0 1 H28"></path></svg>Peer message</span>
 				</div>
 			</div>
-			<aside class="graph-side" aria-label="Graph details">
+			<div id="graph-resizer" class="graph-resizer" role="separator" tabindex="0" aria-orientation="vertical" aria-controls="graph-side" aria-label="Resize selected detail panel" title="Drag or use arrow keys to resize; double-click to reset"></div>
+			<aside id="graph-side" class="graph-side" aria-label="Graph details">
 				<section class="card" aria-labelledby="detail-title">
 					<h2 id="detail-title">Selected detail</h2>
 					<div id="graph-detail">Select a lane, member, or message.</div>
@@ -1905,7 +1913,78 @@ wireGraphCamera(graphRoot);
 byId('zoom-in').addEventListener('click', () => zoomBy(1.25));
 byId('zoom-out').addEventListener('click', () => zoomBy(1 / 1.25));
 byId('zoom-fit').addEventListener('click', resetCamera);
-window.addEventListener('resize', () => { if (tab === 'Graph') applyCamera(graphRoot, lastBounds); });
+const SIDE_WIDTH_KEY = 'omp-swarm:side-width';
+const graphWorkspace = byId('graph-workspace');
+const graphResizer = byId('graph-resizer');
+const graphSide = byId('graph-side');
+function sideBounds() {
+	const rem = parseFloat(getComputedStyle(document.documentElement).fontSize) || 16;
+	const min = 16 * rem;
+	const max = Math.max(min, graphWorkspace.clientWidth * .7);
+	return { min, max };
+}
+function syncSideAria() {
+	const { min, max } = sideBounds();
+	graphResizer.setAttribute('aria-valuemin', String(Math.round(min)));
+	graphResizer.setAttribute('aria-valuemax', String(Math.round(max)));
+	graphResizer.setAttribute('aria-valuenow', String(Math.round(graphSide.getBoundingClientRect().width)));
+}
+function setSideWidth(px, persist) {
+	const { min, max } = sideBounds();
+	const width = Math.round(Math.max(min, Math.min(max, px)));
+	graphWorkspace.style.setProperty('--side-width', width + 'px');
+	if (persist) {
+		try { localStorage.setItem(SIDE_WIDTH_KEY, String(width)); } catch {}
+	}
+	syncSideAria();
+	if (tab === 'Graph') applyCamera(graphRoot, lastBounds);
+}
+function resetSideWidth() {
+	graphWorkspace.style.removeProperty('--side-width');
+	try { localStorage.removeItem(SIDE_WIDTH_KEY); } catch {}
+	syncSideAria();
+	if (tab === 'Graph') applyCamera(graphRoot, lastBounds);
+}
+try {
+	const saved = Number(localStorage.getItem(SIDE_WIDTH_KEY));
+	if (Number.isFinite(saved) && saved > 0) graphWorkspace.style.setProperty('--side-width', saved + 'px');
+} catch {}
+let sideDrag;
+graphResizer.addEventListener('pointerdown', event => {
+	if (event.button !== 0) return;
+	event.preventDefault();
+	graphResizer.setPointerCapture(event.pointerId);
+	sideDrag = { id: event.pointerId, x: event.clientX, width: graphSide.getBoundingClientRect().width };
+	graphResizer.dataset.dragging = 'true';
+});
+graphResizer.addEventListener('pointermove', event => {
+	if (sideDrag?.id === event.pointerId) setSideWidth(sideDrag.width + sideDrag.x - event.clientX, false);
+});
+function endSideDrag(event) {
+	if (sideDrag?.id !== event.pointerId) return;
+	sideDrag = undefined;
+	delete graphResizer.dataset.dragging;
+	setSideWidth(graphSide.getBoundingClientRect().width, true);
+}
+graphResizer.addEventListener('pointerup', endSideDrag);
+graphResizer.addEventListener('pointercancel', endSideDrag);
+graphResizer.addEventListener('lostpointercapture', endSideDrag);
+graphResizer.addEventListener('dblclick', resetSideWidth);
+graphResizer.addEventListener('keydown', event => {
+	const current = graphSide.getBoundingClientRect().width;
+	const step = event.shiftKey ? 64 : 16;
+	let value;
+	if (event.key === 'ArrowLeft') value = current + step;
+	else if (event.key === 'ArrowRight') value = current - step;
+	else if (event.key === 'Home') value = sideBounds().min;
+	else if (event.key === 'End') value = sideBounds().max;
+	else return;
+	event.preventDefault();
+	setSideWidth(value, true);
+});
+graphResizer.addEventListener('focus', syncSideAria);
+syncSideAria();
+window.addEventListener('resize', () => { syncSideAria(); if (tab === 'Graph') applyCamera(graphRoot, lastBounds); });
 
 function renderConnection() {
 	const status = byId('run-status');
