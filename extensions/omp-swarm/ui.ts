@@ -1367,14 +1367,14 @@ const BRANCH_R = 15;
 const MEMBER_R = 11;
 const RING_1 = 132;
 const MIN_ARC = 74;
-const LABEL_MARGIN = 148;
 const TAU = 2 * Math.PI;
 const NORTH = -Math.PI / 2;
-const SUB_REACH = 112;
+const SUB_REACH = 72;
 const SUB_CONE = TAU / 3;
 const LANE_LABEL_W = 190;
-// Room beside a sub-tree for its outermost workers' 22-character labels.
-const MEMBER_LABEL_W = 150;
+const LEVEL_GAP = 76;
+const LANE_LABEL_OUT = BRANCH_R + 9;
+const BOUNDS_PAD = 24;
 function clip(text, length) {
 	return text.length <= length ? text : Array.from(text).slice(0, length - 1).join('') + '…';
 }
@@ -1441,34 +1441,52 @@ function layoutConstellation(frame) {
 		points.set(coordinators[i].id, { x: 46 * Math.cos(angle), y: 46 * Math.sin(angle), r: COORD_R, depth: 1, angle });
 	}
 	const branches = lanes.slice(1);
-	let sumFootprint = 0;
-	for (const branch of branches) {
-		const n = branch.members.length;
-		branch.reach = Math.max(SUB_REACH, n * MIN_ARC / SUB_CONE);
-		branch.footprint = Math.max(LANE_LABEL_W, n > 1 ? 2 * branch.reach * Math.sin(SUB_CONE / 2 * (1 - 1 / n)) + MEMBER_LABEL_W : MEMBER_LABEL_W);
-		sumFootprint += branch.footprint;
-	}
-	const ring1 = branches.length ? Math.max(RING_1, branches.length > 1 ? sumFootprint / TAU : 0) : 0;
-	const treeEdges = [];
+	let units = 0;
+	for (const branch of branches) units += Math.max(1, branch.members.length);
+	const unit = TAU / units;
 	let start = NORTH;
 	for (const branch of branches) {
-		const n = branch.members.length;
 		if (branches.length === 1) {
 			branch.angle = NORTH;
 		} else {
-			const span = TAU * branch.footprint / sumFootprint;
+			const span = Math.max(1, branch.members.length) * unit;
 			branch.angle = start + span / 2;
 			start += span;
 		}
-		const cos = Math.cos(branch.angle), sin = Math.sin(branch.angle);
-		branch.x = ring1 * cos;
-		branch.y = ring1 * sin;
+	}
+
+	function gap(list) {
+		let min = TAU;
+		if (list.length < 2) return min;
+		for (let i = 0; i < list.length; i++) {
+			const sweep = list[(i + 1) % list.length].angle - list[i].angle;
+			min = Math.min(min, (sweep % TAU + TAU) % TAU);
+		}
+		return min;
+	}
+	const flat = Math.max(RING_1, LANE_LABEL_W / gap(branches) - LANE_LABEL_OUT);
+	const even = branches.filter((_, i) => i % 2 === 0);
+	const odd = branches.filter((_, i) => i % 2 === 1);
+	const inner = Math.max(RING_1, LANE_LABEL_W / gap(even) - LANE_LABEL_OUT,
+		LANE_LABEL_W / gap(odd) - LANE_LABEL_OUT - LEVEL_GAP);
+	const zigzag = flat > inner + LEVEL_GAP;
+	const ring1 = !branches.length || zigzag ? 0 : flat;
+	const treeEdges = [];
+	for (let i = 0; i < branches.length; i++) {
+		const branch = branches[i];
+		const n = branch.members.length;
+		branch.radius = zigzag ? inner + (i % 2) * LEVEL_GAP : flat;
+		branch.x = branch.radius * Math.cos(branch.angle);
+		branch.y = branch.radius * Math.sin(branch.angle);
 		branch.r = BRANCH_R;
 		branch.depth = 1;
 		treeEdges.push('M 0 0 L ' + branch.x + ' ' + branch.y);
+		if (!n) continue;
+		const step = Math.min(unit, SUB_CONE / n);
+		const orbit = Math.max(branch.radius + SUB_REACH, MIN_ARC / step);
 		for (let k = 0; k < n; k++) {
-			const angle = branch.angle - SUB_CONE / 2 + (k + .5) * SUB_CONE / n;
-			const x = branch.x + branch.reach * Math.cos(angle), y = branch.y + branch.reach * Math.sin(angle);
+			const angle = branch.angle + (k + .5 - n / 2) * step;
+			const x = orbit * Math.cos(angle), y = orbit * Math.sin(angle);
 			points.set(branch.members[k].id, { x, y, r: MEMBER_R, depth: 2, angle });
 			treeEdges.push('M ' + branch.x + ' ' + branch.y + ' L ' + x + ' ' + y);
 		}
@@ -1484,9 +1502,51 @@ function layoutConstellation(frame) {
 		if (!pair) pairs.set(key, pair = { from: points.get(message.from), to: points.get(message.to), count: 0 });
 		routes.set(message.seq, { pair, pairIndex: pair.count++ });
 	}
-	const outer = Math.max(HUB_R, ring1, ...[...points.values()].map(p => Math.hypot(p.x, p.y) + p.r)) + LABEL_MARGIN;
-	return { lanes, branches, points, people, coordinator, ring1, treeEdges,
-		bounds: { x: -outer, y: -outer, width: outer * 2, height: outer * 2 }, routes };
+	let minX = Infinity, maxX = -Infinity, minY = Infinity, maxY = -Infinity;
+	function extend(x, y, rx, ry) {
+		minX = Math.min(minX, x - rx);
+		maxX = Math.max(maxX, x + rx);
+		minY = Math.min(minY, y - ry);
+		maxY = Math.max(maxY, y + ry);
+	}
+	extend(0, 0, 160, 160);
+	extend(0, HUB_R + 16, 60, 10);
+	for (const branch of branches) {
+		extend(branch.x, branch.y, BRANCH_R + 5, BRANCH_R + 5);
+		const p = outwardLabel(branch);
+		const c = Math.abs(Math.cos(branch.angle)), s = Math.abs(Math.sin(branch.angle));
+		extend(p.x, p.y, LANE_LABEL_W / 2 * s + 8 * c, LANE_LABEL_W / 2 * c + 8 * s);
+	}
+	for (const [id, point] of points) {
+		extend(point.x, point.y, point.r + 5, point.r + 5);
+		if (point.depth > 0) {
+			const p = outwardLabel(point);
+			const anchor = p['text-anchor'];
+			// Budget the mention prefix separately from the clipped name.
+			let width = 0;
+			for (const char of mention(clip(people.get(id).name, 22))) {
+				width += /[@\p{Lu}]/u.test(char) ? 11.5 : 7.5;
+			}
+			const halfWidth = width / 2;
+			const shift = anchor === 'start' ? halfWidth : anchor === 'end' ? -halfWidth : 0;
+			extend(p.x + shift, p.y, halfWidth, 20);
+		}
+	}
+	for (const { from, to, count } of pairs.values()) {
+		if (!from || !to) continue;
+		if (from === to) {
+			const reach = Math.max(from.r, from.depth === 0 ? HUB_R : 0) + 33 + Math.min(54, (count - 1) * 9);
+			extend(from.x + Math.cos(from.angle) * reach / 2, from.y + Math.sin(from.angle) * reach / 2, reach, reach);
+		} else {
+			const dist = Math.hypot(to.x - from.x, to.y - from.y);
+			if (dist === 0) continue;
+			const bend = Math.min(120, dist * .45, (count - 1) / 2 * 26 + 14);
+			extend((from.x + to.x) / 2, (from.y + to.y) / 2, bend / 2, bend / 2);
+		}
+	}
+	const bounds = { x: minX - BOUNDS_PAD, y: minY - BOUNDS_PAD,
+		width: maxX - minX + 2 * BOUNDS_PAD, height: maxY - minY + 2 * BOUNDS_PAD };
+	return { lanes, branches, points, people, coordinator, ring1, treeEdges, bounds, routes };
 }
 function constellationEdgePath(from, to, pairIndex, pairCount) {
 	// The hub is painted over the arrows, so use its visible rim for the member at its center.

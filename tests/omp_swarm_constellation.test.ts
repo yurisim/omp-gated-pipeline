@@ -134,7 +134,7 @@ const walk = (root: FakeElement): FakeElement[] => {
 };
 
 describe("Swarm constellation UI", () => {
-	test("lays out wave sub-hubs on one inner ring with workers fanning out from their wave star, non-overlapping circular stars, and keeps star coordinates fixed in Mentions", async () => {
+	test("lays out wave sub-hubs on one inner ring with workers beyond it, non-overlapping circular stars, and keeps star coordinates fixed in Mentions", async () => {
 		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
 		const { SwarmStore } = await import(STATE);
 		const store = new SwarmStore();
@@ -217,16 +217,11 @@ describe("Swarm constellation UI", () => {
 			expect(glyph?.getAttribute("aria-hidden")).toBe("true");
 			expect(glyph!.textContent.trim().length).toBeGreaterThan(0);
 		}
-		// Each wave is a sub-hub: all its workers sit at one shared reach from its star
+		// Each wave is a sub-hub with straight edges to its workers
 		for (const thread of frame.threads) {
 			const group = laneGroups.find(el => el.dataset.key === "lane:thread:" + thread.id)!;
 			const hub = walk(group).find(el => el.tag === "circle" && el.classList.contains("lane-star"))!;
 			const hx = Number(hub.getAttribute("cx")), hy = Number(hub.getAttribute("cy"));
-			const reaches = memberStars
-				.filter(star => frame.members.find(m => m.id === star.id)!.threadId === thread.id)
-				.map(star => Math.hypot(star.cx - hx, star.cy - hy));
-			expect(reaches.length).toBe(thread.memberIds.length);
-			for (const reach of reaches) expect(reach).toBeCloseTo(reaches[0], 0);
 			// Skeleton edges run hub -> wave star and wave star -> each of its workers
 			const segments = treeEdges.map(el => (el.getAttribute("d") ?? "").match(/-?[\d.e+-]+/g)!.map(Number));
 			const hasEdge = (ax: number, ay: number, bx: number, by: number) => segments.some(([x1, y1, x2, y2]) =>
@@ -264,6 +259,92 @@ describe("Swarm constellation UI", () => {
 			.filter(el => el.tag === "button" && el.dataset.key)
 			.map(el => Number(el.dataset.key));
 		expect(mentionSeqs).toEqual(frame.messages.filter(m => m.from === COORD.id || m.to === COORD.id).map(m => m.seq));
+	});
+
+	test("gives each wave an angle share proportional to its worker count and puts every worker on one outer orbit", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		store.recordTaskBatch("Wave 1", ["A1", "A2", "A3"].map(name => ({ name, agent: "synth" })));
+		store.recordTaskBatch("Wave 2", [{ name: "B1", agent: "synth" }]);
+		store.recordTaskBatch("Wave 3", ["C1", "C2"].map(name => ({ name, agent: "synth" })));
+		const frame = store.getSnapshot();
+		expect(frame.threads.map(thread => thread.memberIds.length)).toEqual([3, 1, 2]);
+
+		const { document, api } = makeHarness(renderSwarmHtml());
+		api.render(frame, { view: "Network", followLive: true, cursor: frame.messages.length, selection: undefined });
+		const all = walk(document.getElementById("graph-svg"));
+		const polar = (key: string, cls: string) => {
+			const group = all.find(el => el.dataset.key === key)!;
+			const circle = walk(group).find(el => el.tag === "circle" && el.classList.contains(cls))!;
+			const x = Number(circle.getAttribute("cx")), y = Number(circle.getAttribute("cy"));
+			return { radius: Math.hypot(x, y), deg: Math.atan2(y, x) * 180 / Math.PI };
+		};
+		// Clockwise sweep from a to b in [0, 360), and signed offset in [-180, 180)
+		const sweep = (a: number, b: number) => (((b - a) % 360) + 360) % 360;
+		const offset = (a: number, b: number) => sweep(a, b + 180) - 180;
+
+		const ring = Number(all.find(el => el.tag === "circle" && el.classList.contains("constellation-ring"))!.getAttribute("r"));
+		const stars = frame.threads.map(thread => polar("lane:thread:" + thread.id, "lane-star"));
+		for (const star of stars) expect(star.radius).toBeCloseTo(ring, 0);
+
+		// 6 workers -> 60 degrees each: sectors of 180, 60 and 120 degrees, swept clockwise from north
+		expect(sweep(-90, stars[0].deg)).toBeCloseTo(90, 0);
+		expect(sweep(stars[0].deg, stars[1].deg)).toBeCloseTo(120, 0);
+		expect(sweep(stars[1].deg, stars[2].deg)).toBeCloseTo(90, 0);
+		expect(sweep(stars[2].deg, stars[0].deg)).toBeCloseTo(150, 0);
+
+		// Every worker sits on one shared orbit outside the wave ring
+		const workers = frame.threads.map(thread => thread.memberIds.map(id => polar("member:" + id, "member-star")));
+		const orbit = workers[0][0].radius;
+		expect(orbit).toBeGreaterThan(ring);
+		for (const worker of workers.flat()) expect(worker.radius).toBeCloseTo(orbit, 0);
+
+		// Workers are centered on their wave's direction; a wave's spread is capped at 120 degrees in total
+		const offsets = workers.map((list, i) => list.map(worker => offset(stars[i].deg, worker.deg)).sort((a, b) => a - b));
+		expect(offsets[0].length).toBe(3);
+		expect(offsets[0][0]).toBeCloseTo(-40, 0);
+		expect(offsets[0][1]).toBeCloseTo(0, 0);
+		expect(offsets[0][2]).toBeCloseTo(40, 0);
+		expect(offsets[1].length).toBe(1);
+		expect(offsets[1][0]).toBeCloseTo(0, 0);
+		expect(offsets[2].length).toBe(2);
+		expect(offsets[2][0]).toBeCloseTo(-30, 0);
+		expect(offsets[2][1]).toBeCloseTo(30, 0);
+	});
+
+	test("zigzags wave stars over two radii when one circle would be larger, draws no ring, and fits the view to the content", async () => {
+		const { renderSwarmHtml } = await import("../extensions/omp-swarm/ui.ts");
+		const { SwarmStore } = await import(STATE);
+		const store = new SwarmStore();
+		store.registerMember(COORD);
+		[3, 2, 1, 1, 1, 1, 2].forEach((count, wave) => store.recordTaskBatch("Wave " + (wave + 1),
+			Array.from({ length: count }, (_, k) => ({ name: "W" + (wave + 1) + "abc"[k], agent: "synth" }))));
+		const frame = store.getSnapshot();
+		expect(frame.threads.map(thread => thread.memberIds.length)).toEqual([3, 2, 1, 1, 1, 1, 2]);
+
+		const { document, api } = makeHarness(renderSwarmHtml());
+		api.render(frame, { view: "Network", followLive: true, cursor: frame.messages.length, selection: undefined });
+		const all = walk(document.getElementById("graph-svg"));
+		expect(all.filter(el => el.tag === "circle" && el.classList.contains("constellation-ring")).length).toBe(0);
+
+		const radius = (key: string, cls: string) => {
+			const group = all.find(el => el.dataset.key === key)!;
+			const circle = walk(group).find(el => el.tag === "circle" && el.classList.contains(cls))!;
+			return Math.hypot(Number(circle.getAttribute("cx")), Number(circle.getAttribute("cy")));
+		};
+		// 11 units of 360/11 degrees: same-radius neighbours are two units apart, so the inner radius is 190 / (2 * TAU / 11) - 24
+		frame.threads.forEach((thread, i) => {
+			const star = radius("lane:thread:" + thread.id, "lane-star");
+			expect(star).toBeCloseTo(i % 2 ? 218.3 : 142.3, 0);
+			// Workers sit 72 beyond their own wave star's radius
+			for (const id of thread.memberIds) expect(radius("member:" + id, "member-star")).toBeCloseTo(star + 72, 0);
+		});
+
+		// Fit shows the content's bounding box (about 997 units wide), not a 1207-unit square with a fixed margin
+		const [, , width, height] = (api.getViewBox() ?? "").split(/\s+/).map(Number);
+		expect(Math.min(width - 1040, height - 700)).toBeLessThan(0);
 	});
 
 	test("supports zoom in, zoom out, and fit camera reset via SVG viewBox", async () => {
